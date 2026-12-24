@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -uo pipefail
-BASE="$(cd "$(dirname "$0")/.." && pwd)"
+DASHBOARD_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if [ -n "${HUBSPOT_WORKSPACE:-}" ]; then
+  BASE="$HUBSPOT_WORKSPACE"
+elif [ -s "$DASHBOARD_DIR/.workspace-path" ]; then
+  BASE="$(cat "$DASHBOARD_DIR/.workspace-path")"
+else
+  BASE="$DASHBOARD_DIR"
+fi
 # Deterministic pre-steps
 python3 "$BASE/bin/hub.py" daily || true
 python3 "$BASE/bin/hub.py" sync-tracker || true

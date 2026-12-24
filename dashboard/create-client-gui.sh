@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+DASHBOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "${HUBSPOT_WORKSPACE:-}" ]; then
+  BASE_DIR="$HUBSPOT_WORKSPACE"
+elif [ -s "$DASHBOARD_DIR/.workspace-path" ]; then
+  BASE_DIR="$(cat "$DASHBOARD_DIR/.workspace-path")"
+else
+  BASE_DIR="$DASHBOARD_DIR"
+fi
 cd "$BASE_DIR"
 
 ask_input() {

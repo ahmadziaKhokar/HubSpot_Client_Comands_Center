@@ -6,7 +6,14 @@ if [ -z "${1:-}" ]; then
 fi
 
 CLIENT="$1"
-BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+DASHBOARD_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "${HUBSPOT_WORKSPACE:-}" ]; then
+  BASE_DIR="$HUBSPOT_WORKSPACE"
+elif [ -s "$DASHBOARD_DIR/.workspace-path" ]; then
+  BASE_DIR="$(cat "$DASHBOARD_DIR/.workspace-path")"
+else
+  BASE_DIR="$DASHBOARD_DIR"
+fi
 CLIENT_DIR="$BASE_DIR/clients/$CLIENT"
 AGENT_DIR="$BASE_DIR/.opencode/agents"
 AGENT_FILE="$AGENT_DIR/$CLIENT.md"

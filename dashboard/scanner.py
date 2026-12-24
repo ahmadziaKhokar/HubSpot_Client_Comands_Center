@@ -3,7 +3,23 @@ import os
 import datetime
 
 # Configuration
-BASE_DIR = os.environ.get('HUBSPOT_WORKSPACE') or os.path.dirname(os.path.abspath(__file__))
+def resolve_base():
+    env = os.environ.get('HUBSPOT_WORKSPACE')
+    if env and env.strip():
+        return os.path.expanduser(env.strip())
+    root = os.path.dirname(os.path.abspath(__file__))
+    cfg = os.path.join(root, '.workspace-path')
+    if os.path.isfile(cfg):
+        try:
+            with open(cfg, 'r', encoding='utf-8') as f:
+                line = f.read().strip()
+            if line:
+                return os.path.expanduser(line)
+        except OSError:
+            pass
+    return root
+
+BASE_DIR = resolve_base()
 DOWNLOADS_DIR = os.path.expanduser('~/Downloads')
 CLIENTS_ROOT = os.path.join(BASE_DIR, 'clients')
 KNOWLEDGE_FILE = os.path.join(BASE_DIR, 'clients_knowledge.json')

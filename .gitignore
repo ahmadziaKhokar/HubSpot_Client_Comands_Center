@@ -6,6 +6,7 @@ clients/
 logs/
 .chrome-test/
 nohup*
+.workspace-path
 opencode.json*
 tasks.json
 !dashboard/tasks.json

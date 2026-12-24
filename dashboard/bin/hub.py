@@ -14,10 +14,26 @@ import sys
 import time
 
 # Self-contained by default: the dashboard's own root is the parent of bin/.
-# Set HUBSPOT_WORKSPACE to point at an existing live workspace if desired.
-WORKSPACE = os.environ.get("HUBSPOT_WORKSPACE") or os.path.dirname(
-    os.path.dirname(os.path.abspath(__file__))
-)
+# Override with HUBSPOT_WORKSPACE env var or a local (git-ignored) .workspace-path
+# file so the same code can drive a live workspace without hardcoding paths.
+def resolve_workspace():
+    env = os.environ.get("HUBSPOT_WORKSPACE")
+    if env and env.strip():
+        return os.path.expanduser(env.strip())
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cfg = os.path.join(root, ".workspace-path")
+    if os.path.isfile(cfg):
+        try:
+            with open(cfg, "r", encoding="utf-8") as f:
+                line = f.read().strip()
+            if line:
+                return os.path.expanduser(line)
+        except OSError:
+            pass
+    return root
+
+
+WORKSPACE = resolve_workspace()
 CLIENTS_DIR = os.path.join(WORKSPACE, "clients")
 TASKS_FILE = os.path.join(WORKSPACE, "tasks.json")
 ROUTINE_FILE = os.path.join(WORKSPACE, "config", "routine.md")
