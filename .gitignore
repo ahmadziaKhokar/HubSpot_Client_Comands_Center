@@ -1,0 +1,34 @@
+# Workspace & Client data
+clients/
+.swarm/
+.opencode/
+.state/
+logs/
+.chrome-test/
+nohup*
+opencode.json*
+tasks.json
+!dashboard/tasks.json
+hubspot.config.yml
+**/.env*
+
+# System & desktop integrations (workspace specific)
+systemd/
+*.desktop
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Live workspace root copies (the shippable dashboard lives in dashboard/)
+/bin/
+/config/
+/templates/
+/_templates/
+/Image Compresor/
+/scanner.py
+/new-client.sh
+/create-client-gui.sh
+/AGENTS.md
+/WORKSPACE_*.md
