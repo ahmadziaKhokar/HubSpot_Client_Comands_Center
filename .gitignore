@@ -11,8 +11,42 @@ WORKSPACE_TRACKER.md
 opencode.json*
 tasks.json
 !dashboard/tasks.json
+
+# HubSpot CLI credentials & folder links (NEVER commit)
 hubspot.config.yml
-**/.env*
+**/.hscli/
+**/.hscli/config.yml
+**/.hsaccount
+**/.hscli.account
+
+# Environment files & confidential client .env folder (NEVER commit)
+.env/*
+!.env/README.md
+!.env/.env.example
+**/.env/*
+!**/.env/.env.template
+!**/.env/README.md
+**/.env.*
+!**/.env.example
+!**/*.env.template
+**/*.env
+**/client-secrets/
+**/.secrets/
+
+# Keys, certificates & Google OAuth / service-account credentials (NEVER commit)
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.kdbx
+**/id_rsa*
+**/id_ed25519*
+**/credentials*.json
+**/service-account*.json
+**/*secret*.json
+**/token*.json
+**/.npmrc
+**/.pypirc
 
 # System & desktop integrations (workspace specific)
 systemd/

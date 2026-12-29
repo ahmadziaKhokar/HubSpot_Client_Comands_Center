@@ -1,0 +1,1764 @@
+<!DOCTYPE html>
+<html lang="en" id="htmlRoot">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HubSpot Client Commands Center</title>
+<meta name="description" content="Self-contained command center dashboard for managing HubSpot client workspaces, tasks, daily routine checklists, read-only Gmail summaries, and Google Sheets / Excel auto-sync.">
+<meta property="og:title" content="HubSpot Client Commands Center">
+<meta property="og:description" content="Self-contained command center dashboard for managing HubSpot client workspaces, tasks, daily routine checklists, read-only Gmail summaries, and Google Sheets / Excel auto-sync.">
+<meta name="theme-color" content="#0b1120">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/svg+xml" href="/assets/app-icon.svg">
+<link rel="stylesheet" href="/vendor/bootstrap-grid.min.css">
+<link rel="stylesheet" href="/vendor/bootstrap-utilities.min.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip-link" href="#boardWrap">Skip to workspace</a>
+
+<!-- ============ SIGNED-OUT GOOGLE CONNECT SCREEN ============ -->
+<section class="auth-screen" id="authScreen" aria-label="Sign in to HubSpot Client Commands Center">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="brand-logo">HS</div>
+      <div>
+        <div class="brand-name">HubSpot Client Commands Center</div>
+        <div class="brand-sub">Gmail Briefing &amp; Sheet Sync</div>
+      </div>
+    </div>
+    <h1 class="auth-title">One-click workspace setup</h1>
+    <p class="auth-desc">Connect with Google once to activate Gmail, Calendar, and Google Sheets—or skip sign-in and stay in browser local storage anytime.</p>
+    <ul class="auth-list">
+      <li><span><b>Gmail (read-only)</b> — manual sync by default with an optional schedule you choose.</span></li>
+      <li><span><b>Google Calendar &amp; Sheets</b> — view meetings alongside tasks and back up data to your own sheet.</span></li>
+      <li><span><b>HubSpot CLI v8 Hub</b> — per-client portal checks, folder link commands, and customizable action buttons.</span></li>
+    </ul>
+
+    <div id="authCheckingBox">
+      <div class="auth-spinner" aria-label="Checking session"></div>
+      <div class="auth-foot">Checking your Google session…</div>
+    </div>
+
+    <div id="authReadyBox" hidden>
+      <button type="button" class="gsi-material-button" id="btnGoogleSignIn" onclick="handleGoogleSignIn()">
+        <div class="gsi-material-button-content-wrapper">
+          <div class="gsi-material-button-icon">
+            <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style="display: block;">
+              <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+              <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+              <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+              <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+              <path fill="none" d="M0 0h48v48H0z"></path>
+            </svg>
+          </div>
+          <span class="gsi-material-button-contents" id="googleSignInLabel">Sign in with Google</span>
+        </div>
+      </button>
+      <button type="button" class="btn-auth-cancel" id="btnCancelAuth" onclick="enterLocalMode('manual')" title="Skip Google sign-in and keep tasks in this browser's localStorage">Cancel &amp; Use Local Storage</button>
+      <div class="auth-notice" id="authNotice" hidden></div>
+      <div class="lock-crit-strip" id="authCriticalAlert" hidden></div>
+      <div class="auth-foot">No third-party database is used. Critical local task alerts remain prioritized even while signed out.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ PRIVACY-SHIELDED APP LOCK SCREEN ============ -->
+<section class="auth-screen app-lock-screen" id="appLockOverlay" hidden aria-label="Workspace locked">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <div class="brand-logo">HS</div>
+      <div>
+        <div class="brand-name">Workspace Locked</div>
+        <div class="brand-sub" id="lockReasonText">Session locked to protect client data</div>
+      </div>
+    </div>
+    <h1 class="auth-title">Enter unlock password</h1>
+    <p class="auth-desc">Client names, tasks, emails, and HubSpot CLI commands are hidden while locked. Only privacy-safe critical counts appear below.</p>
+    <div class="lock-crit-strip" id="lockCriticalAlert" hidden></div>
+    <form id="lockUnlockForm" onsubmit="event.preventDefault();submitUnlockPassword();" style="margin-top:14px">
+      <div class="form-row">
+        <div class="lock-label-row">
+          <label for="lockPasswordInput">Password</label>
+          <button type="button" class="lock-forgot-link" onclick="openLockRecoveryPanel()">Forgot password?</button>
+        </div>
+        <input type="password" id="lockPasswordInput" autocomplete="current-password" placeholder="Enter your unlock password">
+      </div>
+      <div class="nc-error" id="lockError" hidden></div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button type="submit" class="btn-save" id="btnUnlockSubmit" style="flex:1">Unlock Workspace</button>
+        <button type="button" class="btn-cancel" id="btnLockDesktopAlerts" onclick="enableDesktopNotifications()" title="Keep receiving privacy-safe OS notifications for blocked, overdue, and urgent tasks while locked">Desktop Alerts</button>
+      </div>
+    </form>
+    <div id="lockRecoveryPanel" class="lock-recovery-panel" hidden>
+      <div class="lock-recovery-head">
+        <strong>Recover App Lock Password</strong>
+        <button type="button" class="lock-forgot-link" onclick="closeLockRecoveryPanel()">← Back to password</button>
+      </div>
+      <div class="lock-recovery-info" id="lockRecoveryInfoBox"></div>
+      <form id="lockRecoveryForm" onsubmit="event.preventDefault();submitLockRecovery();" style="margin-top:10px" hidden>
+        <div class="form-row">
+          <label for="lockRecoveryKeyInput">Recovery Key</label>
+          <input type="text" id="lockRecoveryKeyInput" class="mono" autocomplete="off" spellcheck="false" placeholder="HS-XXXX-XXXX-XXXX-XXXX">
+        </div>
+        <div class="form-two">
+          <div class="form-row">
+            <label for="lockRecoveryNewPw1">New password</label>
+            <input type="password" id="lockRecoveryNewPw1" autocomplete="new-password" placeholder="Min 6 characters">
+          </div>
+          <div class="form-row">
+            <label for="lockRecoveryNewPw2">Confirm password</label>
+            <input type="password" id="lockRecoveryNewPw2" autocomplete="new-password" placeholder="Re-enter password">
+          </div>
+        </div>
+        <div class="nc-error" id="lockRecoveryError" hidden></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button type="submit" class="btn-save" id="btnLockRecoverSubmit" style="flex:1">Reset Password &amp; Unlock</button>
+          <button type="button" class="btn-cancel" onclick="closeLockRecoveryPanel()">Cancel</button>
+        </div>
+      </form>
+      <form id="lockLegacyResetForm" onsubmit="event.preventDefault();resetLegacyLocalLock();" style="margin-top:10px" hidden>
+        <div class="form-row">
+          <label for="lockLegacyConfirmInput">Type <code>RESET LOCK</code> to clear this legacy local lock</label>
+          <input type="text" id="lockLegacyConfirmInput" class="mono" autocomplete="off" placeholder="RESET LOCK">
+        </div>
+        <div class="nc-error" id="lockLegacyError" hidden></div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button type="submit" class="btn-save" style="flex:1;background:var(--bad,#dc2626)">Reset Local Lock</button>
+          <button type="button" class="btn-cancel" onclick="closeLockRecoveryPanel()">Cancel</button>
+        </div>
+      </form>
+    </div>
+    <div class="auth-foot" id="lockFootText">Tip: Notifications continue while this tab stays open or hidden in the background.</div>
+  </div>
+</section>
+
+<!-- ============ MAIN WORKSPACE SHELL ============ -->
+<div class="app" id="mainContent" hidden>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+    <div class="brand">
+      <div class="brand-logo" title="HubSpot Client Commands Center">HS</div>
+      <div class="brand-meta">
+        <div class="brand-name">HubSpot Workspace</div>
+        <div class="brand-sub">Command Center</div>
+      </div>
+    </div>
+    <div class="side-scroll">
+      <div class="side-label">Menu</div>
+      <button class="nav-item active" data-view="overview" data-flyout="overview" title="Daily executive overview of tasks, urgent blockers, client progress, and email status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg><span class="nav-label">Overview</span></button>
+      <button class="nav-item" data-view="board" data-flyout="board" title="Kanban Task Board with drag-and-drop columns, multi-select bulk actions, and client quick rail"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg><span class="nav-label">Task Board</span></button>
+      <button class="nav-item" data-view="activity" data-flyout="activity" title="Review synced client emails, urgency classifications, and AI email summaries"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16v12H4z"/><path d="M4 7l8 6 8-6"/></svg><span class="nav-label">Email Activity</span><span class="nav-count" id="activity-badge">0</span></button>
+      <button class="nav-item" data-view="updates" data-flyout="updates" title="Generate one-click client status reports, daily logs, and email update drafts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span class="nav-label">Updates &amp; Reports</span></button>
+      <button class="nav-item" data-view="ai-audit" data-flyout="ai-audit" title="Dedicated Human vs AI transparency log, filterable actions, and AI status-change reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg><span class="nav-label">AI Audit Log</span><span class="nav-count" id="ai-audit-badge">0</span></button>
+      <button class="nav-item" data-view="docs" data-flyout="docs" title="Rich Document Editor and Client Assets File Manager for notes, updates, and attachments"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span class="nav-label">Docs &amp; Assets</span><span class="nav-count" id="docs-badge">0</span></button>
+      <button class="nav-item" data-view="tools" data-flyout="tools" title="Dedicated Tools &amp; Commands hub for client portals, copy-only commands, and local app shortcuts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg><span class="nav-label">Tools</span><span class="nav-count" id="tools-badge">0</span></button>
+      <button class="nav-item" data-view="flowchart" data-flyout="flowchart" title="Interactive dark-mode Waterfall Flowchart &amp; Spiderweb Map of every dashboard step, technology, integration, loop, and failure recovery path"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.4L10.8 15.8M15.8 7.4L13.2 15.8M8.5 6h7"/></svg><span class="nav-label">Flowchart</span></button>
+
+      <div class="side-label">Workspace</div>
+      <button class="create-ws" data-flyout="quick-task" onclick="openAddTask()" title="Create a new task for any client with status, priority, due date, and notes"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">Quick Add Task</span></button>
+      <button class="create-ws" data-flyout="new-client" onclick="openNewClientWizard()" title="Add a new client workspace with HubSpot account details and starter setup"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">New Client</span></button>
+      <button class="nav-item" data-view="cli" data-flyout="cli" title="Copy-ready HubSpot CLI v8 commands customized per client portal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span class="nav-label">HubSpot CLI</span></button>
+      <button class="nav-item" data-view="cms-bulk" data-flyout="cms-bulk" title="Bulk edit HubSpot CMS site pages and landing pages as drafts or staging clones with human diff review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16M4 12h16M4 19h10"/><path d="M17 16l3 3-3 3"/></svg><span class="nav-label">CMS Bulk Editor</span><span class="nav-count" id="cms-bulk-badge" hidden>0</span></button>
+      <button class="nav-item" data-view="daily" data-flyout="daily" title="Jump to your Daily Routine checklist alongside the Task Board"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg><span class="nav-label">Daily Checklist</span></button>
+      <button class="nav-item" id="clientsToggle" data-flyout="clients" title="Expand or collapse the list of client projects to filter the workspace"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 3h10v10a2 2 0 01-2 2H3a2 2 0 01-2-2V9a2 2 0 012-2z"/></svg><span class="nav-label">Client Projects</span><svg class="nav-chevron open" id="clientsChevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg></button>
+      <div class="subnav" id="clientsSubnav"></div>
+      <button class="nav-item" data-view="support" data-flyout="support" title="View blocked, overdue, urgent tasks, and high-priority client emails"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg><span class="nav-label">Critical &amp; Support</span><span class="nav-count" id="support-badge">0</span></button>
+      <button class="nav-item" data-view="vault" data-flyout="vault" title="Restore or permanently remove archived and trashed tasks or documents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6m5 0V4a1 1 0 011-1h2a1 1 0 011 1v2"/></svg><span class="nav-label">Trash &amp; Archive</span><span class="nav-count" id="vault-badge">0</span></button>
+
+      <div class="side-label">Admin</div>
+      <button class="nav-item" data-flyout="daily-log" onclick="runAction('daily')" title="Generate a timestamped daily progress summary across active tasks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 15h6M9 11h4"/></svg><span class="nav-label">Generate Daily Log</span></button>
+      <button class="nav-item" data-flyout="sync-sheet" onclick="runAction('sync')" title="Manually push local workspace updates to your linked Google Sheet (human-only)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0115.5-6.4L21 8M3 22v-6h6M21 12a9 9 0 01-15.5 6.4L3 16"/></svg><span class="nav-label">Sync Tracker &amp; Sheet</span></button>
+      <button class="nav-item" data-view="settings" data-flyout="settings" title="Configure Google Sheets sync, email matching rules, lock screen, and encrypted backups"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg><span class="nav-label">Settings &amp; Rules</span></button>
+    </div>
+    <div class="side-foot">
+      <div class="side-foot-expanded">
+        <div class="user-row">
+          <span class="user-email" id="signedInEmail">—</span>
+          <button type="button" class="user-signout" id="userAuthActionBtn" onclick="handleUserAuthAction()" title="Sign in or sign out of your connected Google Workspace account">Sign out</button>
+        </div>
+        <button class="customize-btn" onclick="openStyleModal()" title="Customize accent hue, font sizes, and custom colors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>Custom Styling</button>
+        <select class="side-theme-select" id="sideThemePreset" onchange="setThemePreset(this.value)" aria-label="Workspace UI theme preset" title="Switch complete workspace UI theme (keeps Light/Dark mode)">
+          <option value="classic">Theme: Classic</option>
+          <option value="plum">Theme: Plum Editorial</option>
+          <option value="monday">Theme: Monday.com</option>
+          <option value="ocean">Theme: Nordic Ocean</option>
+        </select>
+        <div class="theme-switch">
+          <button class="theme-btn active" id="btnLight" onclick="setTheme('light')" title="Switch active theme to Light mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>Light</button>
+          <button class="theme-btn" id="btnDark" onclick="setTheme('dark')" title="Switch active theme to Dark mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>Dark</button>
+        </div>
+      </div>
+      <div class="side-rail-foot-icons">
+        <button type="button" class="rail-foot-btn" data-flyout="account" onclick="openStyleModal()" title="Styling, Theme &amp; Account menu" aria-label="Styling and Account"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>
+      </div>
+      <button type="button" class="sidebar-toggle-btn" id="btnSidebarToggle" onclick="toggleSidebarExpanded()" aria-label="Expand or collapse sidebar" aria-expanded="false" title="Expand navigation sidebar">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path class="sb-tog-arrow" d="M13 9l3 3-3 3"/></svg>
+        <span class="nav-label">Collapse Sidebar</span>
+      </button>
+    </div>
+  </aside>
+  <div class="hs-nav-flyout" id="hsNavFlyout" hidden role="menu" aria-label="Navigation submenu"></div>
+
+  <!-- MAIN -->
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-row-nav">
+        <div class="topbar-nav-left">
+          <button class="icon-btn mobile-toggle" onclick="document.getElementById('sidebar').classList.toggle('open')" aria-label="Toggle menu" title="Open or close the workspace navigation sidebar"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg></button>
+          <div class="top-title" id="topTitleWrap"><span class="crumb">Workspace / </span><span id="viewTitle">Daily Overview</span></div>
+        </div>
+        <nav class="views" id="boardViewTabs" aria-label="Board and workspace sub-views">
+          <button class="view-tab active" data-view="overview" title="Switch to Daily Overview summary">Overview</button>
+          <button class="view-tab" data-view="list" title="Switch to grouped Task List view">List</button>
+          <button class="view-tab" data-view="board" title="Switch to drag-and-drop Kanban Task Board">Board</button>
+          <button class="view-tab" data-view="calendar" title="Switch to Calendar view with task due dates and Google Calendar events">Calendar</button>
+          <button class="view-tab" data-view="gantt" title="Switch to Gantt timeline view">Gantt</button>
+          <button class="view-tab" data-view="table" title="Switch to compact Table spreadsheet view">Table</button>
+        </nav>
+      </div>
+      <div class="top-right topbar-row-actions">
+        <div class="top-state-group">
+          <span class="sync-meta top-state-box" id="sheetSyncStatus">Local only</span>
+          <span id="current-date" class="sync-meta top-date-box"></span>
+          <select class="top-sync-select" id="topSyncSchedule" onchange="changeEmailSyncInterval(this.value)" title="Email sync schedule" aria-label="Email sync schedule">
+            <option value="manual">Sync: Manual</option>
+            <option value="startup">Sync: On startup</option>
+            <option value="15">Sync: Every 15m</option>
+            <option value="30">Sync: Every 30m</option>
+            <option value="60">Sync: Every 1h</option>
+            <option value="240">Sync: Every 4h</option>
+          </select>
+        </div>
+        <div class="top-cta-group">
+          <button class="share-btn demo-toggle-btn" id="btnDemoData" type="button" onclick="toggleDemoData()" title="Add or remove sample demo clients, tasks, nested subtasks, docs, assets, tools, time logs, and emails"><span id="btnDemoDataLabel">Add Demo Data</span></button>
+          <button class="share-btn ai-header-btn" id="btnAiAssistant" type="button" data-no-cta-delay="1" onclick="toggleAiDrawer()" title="Open AI Dashboard Assistant (Alt+A) — approval required, local save only" aria-label="Open AI Assistant" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+            <span>Assistant</span>
+          </button>
+          <button class="share-btn top-google-btn" id="btnTopGmailSync" onclick="handleTopSyncOrConnect()" title="Manually sync Gmail read-only messages now, or connect Google if offline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0115.5-6.4L21 8M3 22v-6h6M21 12a9 9 0 01-15.5 6.4L3 16"/></svg><span id="btnTopGmailSyncLabel">Sync Email</span></button>
+        </div>
+        <div class="top-icon-group">
+          <div class="notif-wrap" id="notifWrap">
+            <button class="icon-btn notif-btn" id="notifBellBtn" type="button" onclick="toggleNotifPopover(event)" title="Critical alerts (blocked, overdue, urgent) and new email notifications — always prioritized" aria-label="Critical alerts and email notifications">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
+              <span class="notif-badge" id="notifBadge" hidden>0</span>
+            </button>
+            <div class="notif-popover" id="notifPopover" hidden></div>
+          </div>
+          <div class="active-timer-chip" id="activeTimerChip" hidden>
+            <button type="button" class="atc-main" onclick="openDetail(STORE?.activeTimer?.taskId)" title="Open timed task">
+              <span class="atc-dot" aria-hidden="true"></span>
+              <span class="atc-time mono" id="atcTime">00:00</span>
+              <span class="atc-label" id="atcLabel"></span>
+            </button>
+            <button type="button" class="atc-stop" onclick="stopAndSaveTaskTimer()" title="Stop &amp; log time" aria-label="Stop and save timer">■</button>
+          </div>
+          <button class="icon-btn" id="btnTopUndo" type="button" onclick="undoLastAction()" disabled title="Undo last action (Ctrl+Z)" aria-label="Undo last action"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 00-4-4H4"/></svg></button>
+          <button class="icon-btn" id="btnShortcuts" type="button" onclick="openShortcutsModal()" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6"/></svg></button>
+          <button class="icon-btn" id="btnToggleQuickCmdBar" type="button" onclick="toggleQuickCmdBar()" title="Toggle sticky Quick Commands bar (ON/OFF)" aria-label="Toggle Quick Commands bar" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>
+          <button class="icon-btn" id="btnQuickJump" type="button" onclick="openCmdPalette()" title="Quick Jump (Ctrl+K / Cmd+K) — search tasks, clients, views, and CLI commands" aria-label="Quick Jump"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg></button>
+          <button class="icon-btn" id="btnTopLock" type="button" onclick="lockWorkspace('manual')" title="Lock workspace now (hides all client data; critical task alerts stay active)" aria-label="Lock workspace" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg></button>
+          <button class="icon-btn top-area-toggle" id="btnToggleTopArea" type="button" onclick="toggleTopAreaCollapse()" title="Hide or show top filters, routine, and briefing for full-viewport board" aria-label="Toggle top area" aria-expanded="true" hidden>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <button class="icon-btn" onclick="setView('settings')" title="Settings, Email Rules, Security Lock &amp; Confidentiality Policies" aria-label="Settings"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sticky Custom Quick Commands Top Bar (ON/OFF toggleable) -->
+    <div class="quick-cmd-bar" id="quickCmdBar" role="toolbar" aria-label="Quick Terminal Commands" hidden></div>
+
+    <!-- Mobile / Tablet Quick View Tabs -->
+    <nav class="mobile-view-tabs" id="mobileViewTabs" aria-label="Workspace views">
+      <button class="mv-tab active" data-view="overview" onclick="setView('overview')" title="Open Daily Overview">Overview</button>
+      <button class="mv-tab" data-view="board" onclick="setView('board')" title="Open Kanban Task Board">Board</button>
+      <button class="mv-tab" data-view="list" onclick="setView('list')" title="Open Task List view">List</button>
+      <button class="mv-tab" data-view="calendar" onclick="setView('calendar')" title="Open Calendar view">Calendar</button>
+      <button class="mv-tab" data-view="activity" onclick="setView('activity')" title="Open Email Activity inbox">Emails</button>
+      <button class="mv-tab" data-view="ai-audit" onclick="setView('ai-audit')" title="Open AI Audit Log">AI Audit</button>
+      <button class="mv-tab" data-view="docs" onclick="setView('docs')" title="Open Docs &amp; Client Assets">Docs</button>
+      <button class="mv-tab" data-view="tools" onclick="setView('tools')" title="Open Tools &amp; Commands center">Tools</button>
+      <button class="mv-tab" data-view="flowchart" onclick="setView('flowchart')" title="Open System Waterfall Flowchart">Flow</button>
+      <button class="mv-tab" data-view="cli" onclick="setView('cli')" title="Open HubSpot CLI helper">CLI</button>
+      <button class="mv-tab" data-view="cms-bulk" onclick="setView('cms-bulk')" title="Open HubSpot CMS Bulk Page Editor">CMS Bulk</button>
+      <button class="mv-tab" data-view="support" onclick="setView('support')" title="Open Critical &amp; Support alerts">Critical</button>
+      <button class="mv-tab" data-view="vault" onclick="setView('vault')" title="Open Trash &amp; Archive vault">Trash</button>
+      <button class="mv-tab" data-view="settings" onclick="setView('settings')" title="Open Settings &amp; Rules">Settings</button>
+    </nav>
+
+    <!-- Global Email Status & AI Briefing Strip (shown on board/list/calendar/gantt/table/daily) -->
+    <section class="brief-wrap" id="briefWrap"></section>
+
+    <!-- Daily Routine Checklist -->
+    <div class="check-panel" id="checkPanel">
+      <div class="check-card">
+        <span class="label">Daily Routine</span>
+        <div class="check-list" id="checkList"></div>
+        <span class="check-count" id="checkCount">0/0 done</span>
+      </div>
+    </div>
+
+    <!-- Task Toolbar (filters auto-collapse into one compact button) -->
+    <div class="toolbar filters-collapsed" id="taskToolbar">
+      <div class="toolbar-primary-row">
+        <div class="search" title="Filter visible tasks by title, client, ID, or notes (shortcut: /)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg><input id="searchInput" placeholder="Search tasks…" title="Type to filter visible tasks (shortcut: /)" oninput="updateFiltersToggleBadge();renderAll()"></div>
+        <button type="button" class="tool-btn filters-toggle-btn" id="btnToggleFilters" onclick="toggleToolbarFilters()" aria-expanded="false" aria-controls="toolbarFiltersDrawer" title="Show or hide sort, client chips, and column controls">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5h18M6 12h12M10 19h4"/></svg>
+          <span>Filters</span>
+          <span class="filters-active-badge" id="filtersActiveBadge" hidden>0</span>
+        </button>
+        <button class="add-task" onclick="openAddTask()" title="Create a new task card for the active client (shortcut: N)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Task</button>
+      </div>
+      <div class="toolbar-filters-drawer" id="toolbarFiltersDrawer">
+        <select id="sortSelect" class="tool-btn" onchange="changeSort(this.value)" aria-label="Sort tasks" title="Choose how tasks are sorted inside each column or list">
+          <option value="default">Sort: Default</option>
+          <option value="priority">Sort: Priority</option>
+          <option value="title">Sort: Title A-Z</option>
+          <option value="due">Sort: Due Date</option>
+          <option value="newest">Sort: Newest</option>
+        </select>
+        <button class="tool-btn" onclick="openRenameModal()" title="Rename board columns and change their colors"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>Rename / Colors</button>
+        <button class="tool-btn" onclick="openAddColumnModal()" title="Add a new flexible custom status column to the board"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add Column</button>
+        <div class="tool-sep"></div>
+        <div class="clients-filter" id="clientChips"></div>
+      </div>
+    </div>
+
+    <!-- Primary Workspace Views -->
+    <div class="page-wrap" id="overviewWrap" tabindex="-1"></div>
+    <div class="board-wrap" id="boardWrap" style="display:none" tabindex="-1">
+      <div class="board-split" id="boardSplit">
+        <div class="board-main-col">
+          <div id="boardClientEmails"></div>
+          <div class="board" id="board"></div>
+        </div>
+        <aside class="client-quick-rail" id="clientQuickRail" hidden aria-label="Client quick actions and links"></aside>
+      </div>
+    </div>
+    <div class="list-wrap" id="listWrap" style="display:none"></div>
+    <div class="data-view-wrap" id="calWrap" style="display:none"></div>
+    <div class="data-view-wrap" id="ganttWrap" style="display:none"></div>
+    <div class="data-view-wrap" id="tableWrap" style="display:none"></div>
+    <div class="page-wrap" id="cliWrap" style="display:none"></div>
+    <div class="page-wrap" id="cmsBulkWrap" style="display:none"></div>
+    <div class="page-wrap" id="activityWrap" style="display:none"></div>
+    <div class="page-wrap" id="updatesWrap" style="display:none"></div>
+    <div class="page-wrap" id="aiAuditWrap" style="display:none"></div>
+    <div class="page-wrap" id="docsWrap" style="display:none"></div>
+    <div class="page-wrap" id="toolsWrap" style="display:none"></div>
+    <div class="page-wrap flowchart-page-wrap" id="flowchartWrap" style="display:none"></div>
+    <div class="page-wrap" id="supportWrap" style="display:none"></div>
+    <div class="page-wrap" id="vaultWrap" style="display:none"></div>
+    <div class="page-wrap" id="settingsWrap" style="display:none"></div>
+  </div>
+</div>
+
+<!-- Hidden file inputs for Excel (.xlsx) and Encrypted Backup (.json) import -->
+<input type="file" id="xlsxFileInput" accept=".xlsx,.xls,.csv" hidden onchange="handleExcelFileSelected(event)">
+<input type="file" id="encBackupFileInput" accept=".json,.hubbackup" hidden onchange="handleEncryptedBackupFileSelected(event)">
+<input type="file" id="clientAssetFileInput" multiple hidden onchange="handleClientAssetFilesSelected(event)">
+
+<!-- ============ MODALS ============ -->
+<div class="overlay" id="detailOverlay" onclick="if(event.target===this)closeModal('detailOverlay')">
+  <div class="modal modal-detail-split">
+    <div class="detail-split-head">
+      <div class="modal-id-row" style="margin-bottom:0">
+        <span class="modal-id" id="dId"></span>
+        <span class="actor-badge actor-human" id="dActorBadge" hidden>Human</span>
+        <span class="autosave-pill mono" id="dAutoSaveBadge" aria-live="polite">Auto-saves on edit</span>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('detailOverlay')" aria-label="Close task details">×</button>
+    </div>
+
+    <div class="detail-split-layout">
+      <!-- LEFT: Primary Task Focus (Title + Fine-bordered Details + Single-line Subtasks) -->
+      <div class="detail-main-col">
+        <div class="detail-title-wrap">
+          <div class="modal-title inline-editable detail-main-title" id="dTitle" role="button" tabindex="0" onclick="startInlineTaskFieldEdit('title', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();startInlineTaskFieldEdit('title', event);}" title="Click to rename"></div>
+          <input type="text" id="dTitleEdit" class="inline-edit-input inline-title-input" hidden placeholder="Task title…" onblur="commitInlineTaskFieldEdit('title')" onkeydown="handleInlineFieldKey(event,'title')" onpaste="handleSmartUrlPaste(event)">
+        </div>
+
+        <div class="detail-body-card">
+          <div class="detail-body-head">
+            <span class="detail-body-label">Task Details</span>
+            <span class="inline-hint-sub">Click text to edit · URLs open in new tab</span>
+          </div>
+          <div class="notes-box inline-editable detail-notes-view" id="dNotes" role="button" tabindex="0" onclick="startInlineTaskFieldEdit('notes', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();startInlineTaskFieldEdit('notes', event);}" title="Click to edit"></div>
+          <textarea id="dNotesEdit" class="inline-edit-input detail-notes-input" hidden rows="6" placeholder="Write task details or paste URLs (select text + paste URL to make a named link)…" onblur="commitInlineTaskFieldEdit('notes')" onpaste="handleSmartUrlPaste(event)" onkeydown="if(event.key==='Escape'){event.preventDefault();event.currentTarget.dataset.cancelEdit='1';event.currentTarget.blur();}"></textarea>
+
+          <div class="detail-subtasks-inline" id="dSubtasksSection">
+            <div class="detail-subtasks-head">
+              <div class="detail-subtasks-title-grp">
+                <span class="detail-body-label">Subtasks</span>
+                <span class="mono detail-sub-count" id="dSubtaskCount">0/0</span>
+              </div>
+              <button type="button" class="dv-btn wt-open-btn detail-tree-btn" onclick="openSubtaskTreeModal(currentDetailId)" title="Open Waterfall Tree (W)">Waterfall Tree</button>
+            </div>
+            <div class="subtask-bar detail-sub-bar"><div class="subtask-bar-fill" id="dSubtaskBarFill"></div></div>
+            <div class="subtask-list detail-sub-list" id="dSubtaskList"></div>
+            <div class="subtask-add-row detail-sub-add">
+              <input type="text" id="dSubtaskInput" placeholder="+ Add subtask and press Enter…" onkeydown="if(event.key==='Enter'){event.preventDefault();addSubtask();}">
+              <button type="button" class="dv-btn" onclick="addSubtask()">Add</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Extra Details & Metadata Sidebar -->
+      <aside class="detail-side-col">
+        <div class="detail-meta-card">
+          <div class="detail-meta-title">Properties</div>
+          <div class="detail-meta-rows">
+            <div class="detail-meta-row">
+              <span class="detail-meta-k">Client</span>
+              <span class="detail-meta-v mono" id="dClient"></span>
+            </div>
+            <div class="detail-meta-row">
+              <label class="detail-meta-k" for="dStatusSel">Status <span class="actor-badge actor-ai actor-xs" id="dStatusAiTag" hidden title="Status last changed by AI Assistant">AI</span></label>
+              <select id="dStatusSel" class="detail-meta-ctrl" onchange="autoSaveDetailFields()"></select>
+            </div>
+            <div class="detail-meta-row">
+              <label class="detail-meta-k" for="dPrioritySel">Priority</label>
+              <select id="dPrioritySel" class="detail-meta-ctrl" onchange="autoSaveDetailFields()">
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+            <div class="detail-meta-row">
+              <label class="detail-meta-k" for="dDueEdit">Due date</label>
+              <input type="date" id="dDueEdit" class="detail-meta-ctrl" onchange="refreshDetailSlotConflict();autoSaveDetailFields()">
+            </div>
+            <div class="detail-meta-row">
+              <label class="detail-meta-k" for="dDueTimeEdit">Time</label>
+              <input type="time" id="dDueTimeEdit" class="detail-meta-ctrl" onchange="refreshDetailSlotConflict();autoSaveDetailFields()">
+            </div>
+            <div class="detail-meta-row">
+              <label class="detail-meta-k" for="dDurationEdit">Duration</label>
+              <select id="dDurationEdit" class="detail-meta-ctrl" onchange="refreshDetailSlotConflict();autoSaveDetailFields()">
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60" selected>1 hour</option>
+                <option value="90">1.5 hours</option>
+                <option value="120">2 hours</option>
+                <option value="180">3 hours</option>
+                <option value="240">4 hours</option>
+              </select>
+            </div>
+            <div class="detail-meta-row detail-meta-row-top">
+              <span class="detail-meta-k">Blocker</span>
+              <div class="detail-meta-v">
+                <div class="inline-editable inline-value-preview" id="dBlocker" role="button" tabindex="0" onclick="startInlineTaskFieldEdit('blocker', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();startInlineTaskFieldEdit('blocker', event);}" title="Click to edit"></div>
+                <input type="text" id="dBlockerEdit" class="inline-edit-input" hidden placeholder="Leave blank to clear…" onblur="commitInlineTaskFieldEdit('blocker')" onpaste="handleSmartUrlPaste(event)" onkeydown="handleInlineFieldKey(event,'blocker')">
+              </div>
+            </div>
+            <div class="detail-meta-row">
+              <span class="detail-meta-k">Created</span>
+              <span class="detail-meta-v mono detail-created-v" id="dCreated"></span>
+            </div>
+          </div>
+          <div class="slot-conflict-box" id="dSlotConflictBox" hidden></div>
+        </div>
+
+        <div class="d-reorder-sections detail-side-extras" id="dReorderSections">
+          <section class="d-reorder-sec d-extras-box" data-sec="timer" id="dTimerSection" draggable="true">
+            <div class="d-extras-head">
+              <span class="d-extras-title"><span class="drag-grip" title="Drag to reorder section">⋮⋮</span>Time Tracking</span>
+              <span class="mono d-extras-meta" id="dTimeTotal">0m logged</span>
+            </div>
+            <div class="timer-live-row" id="dTimerControls"></div>
+            <div class="timelog-add-row">
+              <input type="number" id="dTimeMinInput" min="1" max="1440" placeholder="Min">
+              <input type="text" id="dTimeNoteInput" placeholder="Note (optional)" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualTimeLog();}">
+              <button type="button" class="dv-btn" onclick="addManualTimeLog()">Log</button>
+            </div>
+            <div class="timelog-list" id="dTimeLogList"></div>
+          </section>
+          <section class="d-reorder-sec d-extras-box" data-sec="assets" id="dAssetsSection" draggable="true">
+            <div class="d-extras-head">
+              <span class="d-extras-title"><span class="drag-grip" title="Drag to reorder section">⋮⋮</span>Assets &amp; Files</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="mono d-extras-meta" id="dAssetCount">0 attached</span>
+              </div>
+            </div>
+            <div class="detail-asset-actions">
+              <button type="button" class="dv-btn" onclick="triggerTaskAssetUpload()" title="Upload file directly to this client &amp; attach to task">+ Upload</button>
+              <button type="button" class="dv-btn" onclick="openAddAssetModal(getCurrentTaskClient(), currentDetailId)" title="Add artifact link (Figma, Drive, staging URL)">+ Link</button>
+              <button type="button" class="dv-btn" onclick="openClientDocsManager(getCurrentTaskClient(), 'assets')" title="Open full client file manager">Files</button>
+            </div>
+            <div id="dAssetsBody"></div>
+          </section>
+          <section class="d-reorder-sec d-extras-box" data-sec="activity" id="dActivitySection" draggable="true">
+            <div class="d-extras-head">
+              <span class="d-extras-title"><span class="drag-grip" title="Drag to reorder section">⋮⋮</span>Activity Trail</span>
+              <span class="mono d-extras-meta" id="dActivityCount">0 events</span>
+            </div>
+            <div class="task-act-list" id="dActivityBody"></div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <div class="modal-actions detail-split-foot">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn-cancel" type="button" onclick="scheduleCurrentTaskOnCalendar()">Add to Calendar</button>
+        <button class="btn-danger-outline" type="button" onclick="archiveOrDeleteCurrentDetail()">Archive / Delete</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn-save" type="button" onclick="closeModal('detailOverlay')">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="addOverlay" onclick="if(event.target===this)closeModal('addOverlay')">
+  <div class="modal">
+    <div class="modal-head"><div><div class="modal-id">NEW TASK</div><div class="modal-title">Add a task</div></div><button class="close-btn" onclick="closeModal('addOverlay')">×</button></div>
+    <div class="form-row"><label>Title</label><input type="text" id="aTitle" placeholder="What needs to be done?"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Client <span class="client-note" id="aClientNote"></span></label><select id="aClient" onchange="toggleCustomClientInput()"></select></div>
+      <div class="form-row"><label>Priority</label><select id="aPriority"><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option></select></div>
+    </div>
+    <div class="form-row" id="aCustomClientRow" hidden><label>New client slug</label><input type="text" id="aCustomClient" placeholder="e.g. acme-corp"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Status</label><select id="aStatus"></select></div>
+      <div class="form-row"><label>Due date</label><input type="date" id="aDue" onchange="refreshAddSlotConflict()"></div>
+    </div>
+    <div class="form-two">
+      <div class="form-row"><label>Scheduled hour / time (optional)</label><input type="time" id="aDueTime" onchange="refreshAddSlotConflict()"></div>
+      <div class="form-row"><label>Duration</label><select id="aDuration" onchange="refreshAddSlotConflict()"><option value="30">30 min</option><option value="45">45 min</option><option value="60" selected>1 hour</option><option value="90">1.5 hours</option><option value="120">2 hours</option><option value="180">3 hours</option><option value="240">4 hours</option></select></div>
+    </div>
+    <div class="slot-conflict-box" id="aSlotConflictBox" hidden></div>
+    <div class="form-row"><label>Notes (optional)</label><textarea id="aNotes" rows="3" placeholder="Details, links, or email summary…"></textarea></div>
+    <input type="hidden" id="aSourceEmailId">
+    <div class="modal-actions"><button class="btn-cancel" onclick="closeModal('addOverlay')">Cancel</button><button class="btn-save" onclick="submitAdd()">Add Task</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="ruleOverlay" onclick="if(event.target===this)closeModal('ruleOverlay')">
+  <div class="modal">
+    <div class="modal-head"><div><div class="modal-id">EMAIL RULE</div><div class="modal-title">Assign sender to client</div></div><button class="close-btn" onclick="closeModal('ruleOverlay')">×</button></div>
+    <div class="form-two">
+      <div class="form-row"><label>Match type</label><select id="rlType"><option value="email">Exact Email</option><option value="domain">Whole Domain (@)</option></select></div>
+      <div class="form-row"><label>Client</label><input type="text" id="rlClient" list="clientSlugList" placeholder="e.g. acme-corp"></div>
+    </div>
+    <div class="form-row"><label>Email address or domain</label><input type="text" id="rlPattern" placeholder="jane@acme.com or @acme.com"></div>
+    <div class="form-row"><label>Label (optional)</label><input type="text" id="rlLabel" placeholder="e.g. Primary contact"></div>
+    <div class="modal-actions"><button class="btn-cancel" onclick="closeModal('ruleOverlay')">Cancel</button><button class="btn-save" onclick="submitQuickRule()">Save Rule</button></div>
+  </div>
+</div>
+<datalist id="clientSlugList"></datalist>
+
+<div class="overlay" id="eventOverlay" onclick="if(event.target===this)closeModal('eventOverlay')">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">GOOGLE CALENDAR</div>
+        <div class="modal-title" id="evModalTitle">New Calendar Event</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('eventOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="ev-links-row" id="evLinksRow" hidden>
+      <a class="ev-ext-link" id="evOpenLink" href="#" target="_blank" rel="noopener noreferrer">Open in Google Calendar</a>
+      <a class="ev-ext-link" id="evMeetLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Join Google Meet</a>
+    </div>
+    <div class="form-row"><label>Title</label><input type="text" id="evSummary" placeholder="e.g. Client kickoff call"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Calendar</label><select id="evCalendarSelect"></select></div>
+      <div class="form-row" style="display:flex;align-items:flex-end;padding-bottom:8px">
+        <label class="ev-check-label"><input type="checkbox" id="evAllDay" onchange="toggleEventAllDay()"> All-day event</label>
+      </div>
+    </div>
+    <div class="form-two" id="evDateTimeRow">
+      <div class="form-row"><label>Start</label><input type="datetime-local" id="evStartDT" onchange="refreshEventSlotConflict()"></div>
+      <div class="form-row"><label>End</label><input type="datetime-local" id="evEndDT" onchange="refreshEventSlotConflict()"></div>
+    </div>
+    <div class="form-two" id="evDateOnlyRow" hidden>
+      <div class="form-row"><label>Start date</label><input type="date" id="evStartDate" onchange="refreshEventSlotConflict()"></div>
+      <div class="form-row"><label>End date</label><input type="date" id="evEndDate" onchange="refreshEventSlotConflict()"></div>
+    </div>
+    <div class="slot-conflict-box" id="evSlotConflictBox" hidden></div>
+    <div class="form-row"><label>Location (optional)</label><input type="text" id="evLocation" placeholder="Zoom link, office, or phone"></div>
+    <div class="form-row"><label>Attendees (optional, comma-separated emails)</label><input type="text" id="evAttendees" placeholder="client@acme.com, team@hubbase.io"></div>
+    <div class="form-row"><label>Description (optional)</label><textarea id="evDescription" rows="3" placeholder="Agenda, links, or notes…"></textarea></div>
+    <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap">
+      <button class="btn-danger-outline" id="evDeleteBtn" type="button" onclick="confirmDeleteCalendarEvent()" hidden>Delete Event</button>
+      <div style="display:flex;gap:8px;margin-left:auto">
+        <button class="btn-cancel" type="button" onclick="closeModal('eventOverlay')">Cancel</button>
+        <button class="btn-save" id="evSaveBtn" type="button" onclick="saveCalendarEventForm()">Create Event</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="renameOverlay" onclick="if(event.target===this)closeModal('renameOverlay')">
+  <div class="modal">
+    <div class="modal-head"><div><div class="modal-id">BOARD</div><div class="modal-title">Rename &amp; color columns</div></div><button class="close-btn" onclick="closeModal('renameOverlay')">×</button></div>
+    <div class="col-edit-row"><div class="form-row"><label>Backlog column</label><input type="text" id="rn-backlog"></div><div class="form-row"><label>Color</label><input type="color" id="rc-backlog"></div></div>
+    <div class="col-edit-row"><div class="form-row"><label>In Progress column</label><input type="text" id="rn-progress"></div><div class="form-row"><label>Color</label><input type="color" id="rc-progress"></div></div>
+    <div class="col-edit-row"><div class="form-row"><label>Revision column</label><input type="text" id="rn-review"></div><div class="form-row"><label>Color</label><input type="color" id="rc-review"></div></div>
+    <div class="col-edit-row"><div class="form-row"><label>Blocked column</label><input type="text" id="rn-blocked"></div><div class="form-row"><label>Color</label><input type="color" id="rc-blocked"></div></div>
+    <div class="col-edit-row"><div class="form-row"><label>Done column</label><input type="text" id="rn-done"></div><div class="form-row"><label>Color</label><input type="color" id="rc-done"></div></div>
+    <div class="style-note">Names and colors are saved in this browser and survive reloads. Task statuses stay unchanged.</div>
+    <div class="modal-actions"><button class="btn-cancel" onclick="resetColNames()">Reset defaults</button><button class="btn-save" onclick="saveAllColNames()">Save names &amp; colors</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="addColumnOverlay" onclick="if(event.target===this)closeModal('addColumnOverlay')">
+  <div class="modal">
+    <div class="modal-head"><div><div class="modal-id">COLUMN</div><div class="modal-title">Add Custom Column</div></div><button class="close-btn" onclick="closeModal('addColumnOverlay')">×</button></div>
+    <div class="form-row"><label>Name</label><input type="text" id="aColName" placeholder="e.g. Awaiting Approval"></div>
+    <div class="form-row"><label>Color</label><input type="color" id="aColColor" value="#6b7280"></div>
+    <div class="form-row"><label>Client scope</label><select id="aColClient"></select></div>
+    <div class="modal-actions"><button class="btn-cancel" onclick="closeModal('addColumnOverlay')">Cancel</button><button class="btn-save" onclick="saveNewColumn()">Add Column</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="newClientOverlay" onclick="if(event.target===this)closeModal('newClientOverlay')">
+  <div class="modal nc-modal">
+    <div class="modal-head"><div><div class="modal-id">WORKSPACE</div><div class="modal-title">Create New Client</div></div><button class="close-btn" onclick="closeModal('newClientOverlay')">×</button></div>
+    <div class="form-row"><label>Client name (slug)</label><input type="text" id="ncName" placeholder="e.g. acme-corp" autocomplete="off"></div>
+    <div class="nc-hint">Lowercase letters, numbers, and hyphens. Saved in browser storage and synced to your connected sheet.</div>
+    <div class="form-two">
+      <div class="form-row"><label>Portal environment</label><select id="ncPortal"><option value="production">Production</option><option value="sandbox">Sandbox</option><option value="unknown">Not set</option></select></div>
+      <div class="form-row"><label>Optional email domain rule</label><input type="text" id="ncDomain" placeholder="e.g. @acme.com"></div>
+    </div>
+    <div class="form-two">
+      <div class="form-row"><label>HubSpot account alias (optional)</label><input type="text" id="ncHsAccount" placeholder="e.g. acme-prod"></div>
+      <div class="form-row"><label>Theme folder name (optional)</label><input type="text" id="ncTheme" placeholder="e.g. acme-theme"></div>
+    </div>
+    <div class="form-row"><label>Local client folder path (optional)</label><input type="text" id="ncFolder" placeholder="e.g. clients/acme-corp or ~/projects/acme"></div>
+    <div class="nc-git-box">
+      <label class="ev-check-label nc-git-toggle">
+        <input type="checkbox" id="ncGitEnabled" checked onchange="toggleNewClientGitFields(this.checked)">
+        <span><b>Enable Git tracking</b> for this client <span class="nc-sub">(works with GitHub or local-only for quick revert)</span></span>
+      </label>
+      <div id="ncGitFields" class="nc-git-fields">
+        <div class="form-two" style="margin-top:8px">
+          <div class="form-row" style="margin-bottom:0"><label>GitHub repo URL (optional — leave blank for Local Git only)</label><input type="url" id="ncGitRepoUrl" placeholder="https://github.com/org/client-repo"></div>
+          <div class="form-row" style="margin-bottom:0"><label>Default branch</label><input type="text" id="ncGitBranch" value="main" placeholder="main"></div>
+        </div>
+        <div class="nc-git-note">Human-only lock: push, pull, fetch-overwrite, and revert commands always require explicit human consent — no AI agent can trigger them.</div>
+      </div>
+    </div>
+    <div class="nc-section-head">Starter security &amp; agent files <span class="nc-sub">(review before placing in local client folder)</span></div>
+    <div class="cli-safety-note" style="margin-top:6px;margin-bottom:8px">
+      <b>Important confidentiality note:</b> <code>AGENTS.md</code> guides AI agent behavior, but does <b>not</b> block file reads by itself. Always enforce the deny-list in your AI tool permissions, keep real secrets strictly in git-ignored <code>.env/&lt;slug&gt;.env</code> (<code>chmod 600</code>), and never store keys in <code>localStorage</code> or Google Sheets.
+    </div>
+    <div class="nc-list" id="ncFiles"></div>
+    <div class="nc-error" id="ncError" hidden></div>
+    <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap">
+      <button type="button" class="btn-cancel" onclick="downloadClientSecurityBundle()" title="Download hardened AGENTS.md, .gitignore, .env.template, and CLIENT_STATUS.md locally (zero secrets)">Download Security Files</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn-cancel" onclick="closeModal('newClientOverlay')" title="Close without creating this client">Cancel</button>
+        <button class="btn-save" id="ncSubmit" onclick="submitNewClient()" title="Save client record locally and queue Google Sheet sync if connected">Create Client</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="styleOverlay" onclick="if(event.target===this){discardStyle();closeModal('styleOverlay')}">
+  <div class="modal">
+    <div class="modal-head"><div><div class="modal-id">PERSONALIZE</div><div class="modal-title">Custom Styling</div></div><button class="close-btn" onclick="discardStyle();closeModal('styleOverlay')">×</button></div>
+    <label class="field-label">UI Theme Preset</label>
+    <select class="s-select" id="styleThemePreset" onchange="setThemePreset(this.value)" style="width:100%;margin-bottom:8px">
+      <option value="classic">Classic — HubSpot Command</option>
+      <option value="plum">Plum Editorial — Lavender &amp; Plum</option>
+      <option value="monday">Monday.com — Board OS (90% look)</option>
+      <option value="ocean">Nordic Ocean — Crisp Slate</option>
+    </select>
+    <label class="field-label">Light / Dark Mode</label>
+    <div class="theme-switch">
+      <button class="theme-btn active" id="styleLight" onclick="setTheme('light')">Light</button>
+      <button class="theme-btn" id="styleDark" onclick="setTheme('dark')">Dark</button>
+    </div>
+    <label class="lite-mode-style-row">
+      <input type="checkbox" id="styleLiteModeToggle" onchange="setLiteMode(this.checked)">
+      <span><strong>Performance / Lite Mode</strong> — disable blurs, heavy shadows &amp; glow animations</span>
+    </label>
+    <label class="field-label">Accent hue <span class="rval" id="hueVal">12°</span></label>
+    <div class="hue-row"><input type="range" id="hueRange" min="0" max="360" value="12" oninput="previewStyle()"><span class="hue-preview" id="huePreview"></span></div>
+    <div class="hue-presets">
+      <button title="Orange" onclick="setHue(12)" style="--p:12"></button>
+      <button title="Blue" onclick="setHue(210)" style="--p:210"></button>
+      <button title="Green" onclick="setHue(145)" style="--p:145"></button>
+      <button title="Purple" onclick="setHue(275)" style="--p:275"></button>
+      <button title="Red" onclick="setHue(350)" style="--p:350"></button>
+      <button title="Amber" onclick="setHue(35)" style="--p:35"></button>
+    </div>
+    <label class="field-label">Title font size <span class="rval" id="titleFsVal">18px</span></label>
+    <input type="range" id="titleFsRange" min="14" max="30" value="18" oninput="previewStyle()">
+    <label class="field-label">Body font size <span class="rval" id="bodyFsVal">14px</span></label>
+    <input type="range" id="bodyFsRange" min="12" max="18" value="14" oninput="previewStyle()">
+    <label class="field-label">Title text color <span class="rval" id="titleColorVal">Theme default</span></label>
+    <div class="color-row"><input type="color" id="titleColor" value="#181c24" oninput="previewStyle()"><button class="tool-btn" onclick="clearTitleColor()">Use theme default</button></div>
+    <label class="field-label">Body text color <span class="rval" id="bodyColorVal">Theme default</span></label>
+    <div class="color-row"><input type="color" id="bodyColor" value="#181c24" oninput="previewStyle()"><button class="tool-btn" onclick="clearBodyColor()">Use theme default</button></div>
+    <div class="style-sample"><div class="sample-title">Aa — Task title preview</div><div class="sample-body">Readable body copy preview with balanced contrast. 0123456789</div></div>
+    <div class="modal-actions"><button class="btn-cancel" onclick="resetStyle()">Reset to default</button><button class="btn-save" onclick="saveStyle()">Save &amp; Apply</button></div>
+  </div>
+</div>
+
+<!-- 3-second hold-to-delete confirmation with Archive option -->
+<div class="overlay" id="deleteOverlay" onclick="if(event.target===this) cancelDeleteModal()">
+  <div class="modal del-modal" role="alertdialog" aria-labelledby="delTitle" aria-describedby="delMessage">
+    <div class="modal-head"><div><div class="modal-id" id="delEyebrow">ARCHIVE OR MOVE TO TRASH</div><div class="modal-title" id="delTitle">Remove item?</div></div><button class="close-btn" id="delCloseBtn" onclick="cancelDeleteModal()" aria-label="Close">×</button></div>
+    <div class="del-message" id="delMessage">Choose Archive to store safely in the Archive tab, or hold Delete to move it to Trash for 30 days.</div>
+    <div class="del-hint" id="delHint">Click and hold <b>Hold to Trash</b> for 3 seconds to confirm. Releasing early cancels immediately.</div>
+    <div class="del-progress-track" aria-hidden="true"><div class="del-progress-bar" id="delProgressBar"></div></div>
+    <div class="modal-actions del-actions-row">
+      <button class="btn-cancel" id="delKeepBtn" onclick="cancelDeleteModal()">Keep It</button>
+      <button class="btn-archive-opt" id="delArchiveBtn" type="button" onclick="triggerDeleteArchive()" hidden>Archive</button>
+      <button class="btn-del-hold" id="delHoldBtn" type="button"
+              onpointerdown="startDeleteHold(event)" onpointerup="stopDeleteHold()" onpointercancel="stopDeleteHold()" onpointerleave="stopDeleteHold()"
+              onkeydown="deleteHoldKey(event)" onkeyup="stopDeleteHold()" onblur="stopDeleteHold()"
+              aria-label="Hold for 3 seconds to confirm removal">
+        <span class="del-fill" id="delFill"></span><span class="del-label" id="delLabel">Hold to Trash</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Explicit confirmation modal for spreadsheet overwrites / imports -->
+<div class="overlay" id="confirmOverlay" onclick="if(event.target===this) closeConfirmModal(false)">
+  <div class="modal del-modal" role="alertdialog" aria-labelledby="cfTitle">
+    <div class="modal-head"><div><div class="modal-id">CONFIRM ACTION</div><div class="modal-title" id="cfTitle">Proceed?</div></div><button class="close-btn" onclick="closeConfirmModal(false)" aria-label="Close">×</button></div>
+    <div class="del-message" id="cfMessage"></div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeConfirmModal(false)">Cancel</button>
+      <button class="btn-save" id="cfConfirmBtn" onclick="closeConfirmModal(true)">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Global web prompt -->
+<div class="overlay" id="promptOverlay" onclick="if(event.target===this) closePromptModal(null)">
+  <div class="modal" role="dialog" aria-labelledby="pmTitle">
+    <div class="modal-head"><div><div class="modal-id">INPUT</div><div class="modal-title" id="pmTitle">Enter value</div></div><button class="close-btn" onclick="closePromptModal(null)" aria-label="Close">×</button></div>
+    <div class="del-message" id="pmMessage"></div>
+    <input class="dlg-input" type="text" id="pmInput" autocomplete="off" onkeydown="if(event.key==='Enter')closePromptModal(this.value)">
+    <div class="modal-actions"><button class="btn-cancel" onclick="closePromptModal(null)">Cancel</button><button class="btn-save" onclick="closePromptModal(document.getElementById('pmInput').value)">OK</button></div>
+  </div>
+</div>
+
+<!-- Global web notice -->
+<div class="overlay" id="noticeOverlay" onclick="if(event.target===this) closeModal('noticeOverlay')">
+  <div class="modal" role="alertdialog" aria-labelledby="ntTitle">
+    <div class="modal-head"><div><div class="modal-id">NOTICE</div><div class="modal-title" id="ntTitle">Notice</div></div><button class="close-btn" onclick="closeModal('noticeOverlay')" aria-label="Close">×</button></div>
+    <div class="del-message" id="ntMessage"></div>
+    <div class="modal-actions"><button class="btn-save" onclick="closeModal('noticeOverlay')">OK</button></div>
+  </div>
+</div>
+
+<!-- Client Local Dev / HubSpot CLI Connection Modal -->
+<div class="overlay" id="clientDevOverlay" onclick="if(event.target===this)closeModal('clientDevOverlay')">
+  <div class="modal nc-modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">HubSpot CLI Local Dev</div>
+        <div class="modal-title" id="cdModalTitle">Client Connection</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('clientDevOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="cdSlug">
+    <div class="form-two">
+      <div class="form-row"><label>HubSpot account alias</label><input type="text" id="cdHsAccount" placeholder="e.g. client-prod"></div>
+      <div class="form-row"><label>Portal ID (optional)</label><input type="text" id="cdHsPortalId" placeholder="e.g. 12345678"></div>
+    </div>
+    <div class="form-row"><label>Local client folder path</label><input type="text" id="cdLocalFolder" placeholder="e.g. clients/my-client"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Theme folder name</label><input type="text" id="cdThemeName" placeholder="e.g. my-theme"></div>
+      <div class="form-row"><label>Default single file path</label><input type="text" id="cdDefaultFile" placeholder="e.g. css/main.css"></div>
+    </div>
+    <div class="form-two">
+      <div class="form-row"><label>Portal auth status</label>
+        <select id="cdAuthStatus">
+          <option value="unchecked">Not checked yet</option>
+          <option value="connected">Connected (auth verified)</option>
+          <option value="needs_auth">Needs auth (run hs account auth)</option>
+          <option value="error">Connection error / missing permission</option>
+        </select>
+      </div>
+      <div class="form-row" style="display:flex;align-items:flex-end;padding-bottom:8px">
+        <label class="ev-check-label"><input type="checkbox" id="cdFolderLinked"> Folder linked with hs account link</label>
+      </div>
+    </div>
+    <div class="form-row"><label>Status note (optional)</label><input type="text" id="cdCheckNote" placeholder="e.g. Verified locally via helper script"></div>
+    <div class="cd-git-section">
+      <div class="cd-git-head">
+        <span class="cd-helper-title">Git / GitHub Connection</span>
+        <label class="ev-check-label" style="font-size:12px">
+          <input type="checkbox" id="cdGitEnabled" onchange="toggleClientDevGitFields(this.checked)">
+          Enable Git tracking
+        </label>
+      </div>
+      <div id="cdGitFieldsWrap">
+        <div class="form-two">
+          <div class="form-row"><label>GitHub repo URL (blank = local Git only)</label><input type="url" id="cdGitRepoUrl" placeholder="https://github.com/org/client-repo"></div>
+          <div class="form-row"><label>Branch</label><input type="text" id="cdGitBranch" placeholder="main"></div>
+        </div>
+        <div class="form-two">
+          <div class="form-row"><label>Git sync status</label>
+            <select id="cdGitStatus">
+              <option value="unlinked">Not linked / unchecked</option>
+              <option value="synced">Synced (live / up to date)</option>
+              <option value="local_only">Local Git only (no GitHub remote)</option>
+              <option value="dirty">Uncommitted local changes</option>
+              <option value="ahead">Ahead of remote (needs human push)</option>
+              <option value="behind">Behind remote (needs human pull)</option>
+              <option value="conflict">Merge conflict (needs attention)</option>
+              <option value="error">Error / disconnected</option>
+            </select>
+          </div>
+          <div class="form-row"><label>Git status note (optional)</label><input type="text" id="cdGitNote" placeholder="e.g. 2 modified templates"></div>
+        </div>
+      </div>
+    </div>
+    <div class="cd-helper-box">
+      <div class="cd-helper-title">Check connection &amp; attach folder locally</div>
+      <p class="cd-helper-note">Your credentials stay strictly inside <code>~/.hscli/config.yml</code> on your machine. Copy the commands below or download the read-only check script (never prints keys).</p>
+      <div class="cd-quick-btns" id="cdQuickBtns"></div>
+      <div class="form-row" style="margin-top:10px;margin-bottom:0">
+        <label>Paste helper output line (optional auto-update)</label>
+        <div style="display:flex;gap:8px">
+          <input type="text" id="cdPasteResult" placeholder="HUBCMD_STATUS: ... or HUBCMD_GIT: ..." style="flex:1">
+          <button type="button" class="dv-btn" onclick="applyHelperOutputLine()">Apply</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap">
+      <button type="button" class="btn-cancel" onclick="downloadCliHelperScriptFromModal()">Download Helper (.sh)</button>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn-cancel" onclick="closeModal('clientDevOverlay')">Cancel</button>
+        <button type="button" class="btn-save" onclick="saveClientDevSettings()">Save Connection</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Edit Custom HubSpot CLI Command Modal -->
+<div class="overlay" id="cliCmdOverlay" onclick="if(event.target===this)closeModal('cliCmdOverlay')">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">HubSpot CLI Command</div>
+        <div class="modal-title" id="ccModalTitle">Add Command Button</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('cliCmdOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="ccId">
+    <div class="form-two">
+      <div class="form-row"><label>Button label</label><input type="text" id="ccLabel" placeholder="e.g. Fetch header module"></div>
+      <div class="form-row"><label>Category</label>
+        <select id="ccCategory">
+          <option value="cms">Daily CMS</option>
+          <option value="setup">Accounts &amp; Setup</option>
+          <option value="custom">Custom</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row"><label>Command template</label><input type="text" id="ccTemplate" class="mono" placeholder="hs cms upload {theme}/{file} {theme}/{file}"></div>
+    <div class="nc-hint">Placeholders: <code>{client}</code>, <code>{account}</code>, <code>{folder}</code>, <code>{theme}</code>, <code>{file}</code>. Avoid <code>--clean</code> and <code>--remove</code> unless you intend to delete remote files.</div>
+    <div class="form-row"><label>Description (optional)</label><input type="text" id="ccDesc" placeholder="Short reminder of what this command does"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Attach to</label><select id="ccClient"></select></div>
+      <div class="form-row"><label>Safety level</label>
+        <select id="ccRisk">
+          <option value="safe">Safe (read / local setup)</option>
+          <option value="caution">Caution (changes file or default)</option>
+          <option value="overwrite">Overwrite (replaces local or HubSpot)</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <label class="ev-check-label"><input type="checkbox" id="ccUseAccount" checked> Append <code>--account={account}</code> when toggle is enabled</label>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('cliCmdOverlay')">Cancel</button>
+      <button type="button" class="btn-save" onclick="saveCliCommandForm()">Save Command</button>
+    </div>
+  </div>
+</div>
+
+<!-- Select Client Before Copying HubSpot CLI Command Modal -->
+<div class="overlay" id="cliCopyOverlay" onclick="if(event.target===this)closeModal('cliCopyOverlay')">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">Confirm Client &amp; Path</div>
+        <div class="modal-title" id="cpModalTitle">Select Client Before Copying</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('cliCopyOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="cpCmdId">
+    <p class="cd-helper-note" style="margin-top:0" id="cpCmdDesc">Select a connected client to insert its name and local folder path before copying this command to your clipboard.</p>
+    <div class="form-row" style="margin-top:12px">
+      <label for="cpClientSelect">Client</label>
+      <select id="cpClientSelect" onchange="updateCliCopyPreview()"></select>
+    </div>
+    <div id="cpNoClientsHint" class="inline-alert info" style="margin-bottom:10px" hidden>
+      <span>No clients are added to this app yet. Add a client first to copy a scoped command.</span>
+      <button type="button" onclick="closeModal('cliCopyOverlay');openNewClientWizard()">+ New Client</button>
+    </div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="cpFolderInput">Folder path</label>
+        <input type="text" id="cpFolderInput" class="mono" placeholder="clients/client-slug" oninput="updateCliCopyPreview()" disabled>
+      </div>
+      <div class="form-row">
+        <label for="cpAccountDisplay">Client / Account name</label>
+        <input type="text" id="cpAccountDisplay" class="mono" placeholder="Select a client" readonly>
+      </div>
+    </div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="cpThemeInput">Theme folder (editable)</label>
+        <input type="text" id="cpThemeInput" class="mono" placeholder="e.g. my-theme" oninput="updateCliCopyPreview()" disabled>
+      </div>
+      <div class="form-row">
+        <label for="cpFileInput">File path (editable)</label>
+        <input type="text" id="cpFileInput" class="mono" placeholder="e.g. css/main.css" oninput="updateCliCopyPreview()" disabled>
+      </div>
+    </div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px">
+      <label class="ev-check-label" style="font-size:12px" title="Prepends cd <folder> && so the command runs inside the selected client's folder">
+        <input type="checkbox" id="cpIncludeFolder" checked onchange="updateCliCopyPreview()">
+        Include <code>cd &lt;folder&gt; &amp;&amp;</code>
+      </label>
+      <label class="ev-check-label" style="font-size:12px" title="Appends --account=<client-or-alias> to target the right HubSpot portal">
+        <input type="checkbox" id="cpIncludeAccount" checked onchange="updateCliCopyPreview()">
+        Include <code>--account=&lt;client&gt;</code>
+      </label>
+      <label class="ev-check-label" style="font-size:12px" title="Saves edited folder, theme, and default file back to the client record when copying">
+        <input type="checkbox" id="cpSaveClientPaths">
+        Save edited paths to client
+      </label>
+    </div>
+    <div class="form-row">
+      <label>Command preview (copy-only)</label>
+      <div class="cli-cmd-code" id="cpCommandPreview" style="min-height:38px">Select a client above to generate the command…</div>
+    </div>
+    <div class="cli-safety-note" id="cpRiskBanner" style="margin-top:8px" hidden></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('cliCopyOverlay')">Cancel</button>
+      <button type="button" class="btn-save" id="btnCopyCliConfirm" onclick="confirmCopyCliCommand()" disabled title="Select a client above to enable copying">Copy to Clipboard</button>
+    </div>
+  </div>
+</div>
+
+<!-- Password-Encrypted Backup Export / Restore Modal -->
+<div class="overlay" id="backupOverlay" onclick="if(event.target===this)closeModal('backupOverlay')">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">Encrypted Backup (AES-GCM 256)</div>
+        <div class="modal-title" id="bkModalTitle">Export Encrypted Backup</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('backupOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="bkMode" value="export">
+    <p class="cd-helper-note" id="bkDesc" style="margin-top:0">Encrypts all tasks, clients, email rules, and HubSpot CLI buttons locally in your browser using AES-256-GCM. Your password is never sent or saved.</p>
+    <div class="form-row" style="margin-top:12px">
+      <label for="bkPassword">Backup password (min 8 characters)</label>
+      <input type="password" id="bkPassword" autocomplete="new-password" placeholder="Enter encryption password">
+    </div>
+    <div class="form-row" id="bkConfirmRow">
+      <label for="bkPasswordConfirm">Confirm password</label>
+      <input type="password" id="bkPasswordConfirm" autocomplete="new-password" placeholder="Re-enter password">
+    </div>
+    <div class="nc-error" id="bkError" hidden></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('backupOverlay')">Cancel</button>
+      <button type="button" class="btn-save" id="bkSubmitBtn" onclick="submitEncryptedBackupAction()">Download Encrypted Backup</button>
+    </div>
+  </div>
+</div>
+
+<!-- Ctrl+K / Cmd+K Full-App Context Search Palette -->
+<div class="overlay" id="cmdPaletteOverlay" onclick="if(event.target===this)closeModal('cmdPaletteOverlay')">
+  <div class="modal cmd-palette-modal" role="dialog" aria-label="Full-App Context Search">
+    <div class="cp-search-row">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+      <input type="text" id="cmdPaletteInput" placeholder="Search everything — tasks, docs, files, emails, or ask e.g. &quot;clients with urgent tasks&quot;…" autocomplete="off" oninput="cmdPaletteIdx=0;renderCmdPaletteResults()" onkeydown="handleCmdPaletteKey(event)">
+      <button type="button" class="cp-clear-btn" id="cmdPaletteClearBtn" onclick="clearCmdPaletteQuery()" title="Clear search" aria-label="Clear search" hidden>×</button>
+      <span class="cp-kbd">ESC</span>
+    </div>
+    <div class="cp-context-bar" id="cmdPaletteContextBar" hidden></div>
+    <div class="cp-results" id="cmdPaletteResults"></div>
+    <div class="cp-footer" id="cmdPaletteFooter">
+      <span><kbd>↑↓</kbd> navigate · <kbd>Enter</kbd> open · <kbd>Esc</kbd> close</span>
+      <span id="cmdPaletteCount"></span>
+    </div>
+  </div>
+</div>
+
+<!-- Review Hardened AGENTS.md & Confidentiality Template Modal -->
+<div class="overlay" id="agentReviewOverlay" onclick="if(event.target===this)closeModal('agentReviewOverlay')">
+  <div class="modal nc-modal">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">AI Agent Guardrails</div>
+        <div class="modal-title" id="arModalTitle">AGENTS.md Confidentiality Policy</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('agentReviewOverlay')" aria-label="Close">×</button>
+    </div>
+    <p class="cd-helper-note">Copy or download this hardened template into each client folder alongside <code>.gitignore</code> and your AI tool's hard permission deny-list. Never put real secrets inside <code>AGENTS.md</code>.</p>
+    <textarea class="s-input mono ar-code-area" id="arContent" rows="16" readonly></textarea>
+    <div class="modal-actions modal-actions-split">
+      <button type="button" class="btn-cancel" onclick="downloadReviewedTemplateFile()" title="Save this template file locally on your computer">Download File</button>
+      <div class="modal-actions-group">
+        <button type="button" class="btn-cancel" onclick="copyTextToClipboard(document.getElementById('arContent').value,'Template copied')" title="Copy full policy text to clipboard">Copy</button>
+        <button type="button" class="btn-save" onclick="closeModal('agentReviewOverlay')">Done</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Keyboard Shortcuts Guide Modal -->
+<div class="overlay" id="shortcutsOverlay" onclick="if(event.target===this)closeModal('shortcutsOverlay')">
+  <div class="modal sc-modal" role="dialog" aria-label="Keyboard Shortcuts">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">PRODUCTIVITY</div>
+        <div class="modal-title">Keyboard Shortcuts</div>
+      </div>
+      <button class="close-btn" onclick="closeModal('shortcutsOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="sc-grid">
+      <div class="sc-group">
+        <div class="sc-group-title">Global</div>
+        <div class="sc-row"><span>Quick Jump palette</span><span class="sc-kbd">Ctrl+K</span></div>
+        <div class="sc-row"><span>Undo last action</span><span class="sc-kbd">Ctrl+Z</span></div>
+        <div class="sc-row"><span>Show this guide</span><span class="sc-kbd">?</span></div>
+        <div class="sc-row"><span>New task</span><span class="sc-kbd">N</span></div>
+        <div class="sc-row"><span>Focus task search</span><span class="sc-kbd">/</span></div>
+        <div class="sc-row"><span>Close modal / clear selection</span><span class="sc-kbd">Esc</span></div>
+      </div>
+      <div class="sc-group">
+        <div class="sc-group-title">Task Actions (Board, List &amp; Table)</div>
+        <div class="sc-row"><span>Move focus down / up</span><span class="sc-kbd">J / K</span></div>
+        <div class="sc-row"><span>Open focused task</span><span class="sc-kbd">Enter / O</span></div>
+        <div class="sc-row"><span>Open Subtask Waterfall Tree</span><span class="sc-kbd">W</span></div>
+        <div class="sc-row"><span>Cycle ALL statuses prev / next</span><span class="sc-kbd">[ / ]</span></div>
+        <div class="sc-row"><span>Toggle Done / In Progress</span><span class="sc-kbd">D</span></div>
+        <div class="sc-row"><span>Start / stop task timer</span><span class="sc-kbd">T</span></div>
+        <div class="sc-row"><span>Toggle checkbox selection</span><span class="sc-kbd">Space</span></div>
+        <div class="sc-row"><span>Archive selected / open Vault</span><span class="sc-kbd">A</span></div>
+      </div>
+      <div class="sc-group sc-span-full">
+        <div class="sc-group-title">Inside Waterfall Subtask Tree Popup</div>
+        <div class="sc-views-grid">
+          <div class="sc-row"><span>Navigate nodes</span><span class="sc-kbd">Arrows / J / K</span></div>
+          <div class="sc-row"><span>Cycle subtask status</span><span class="sc-kbd">[ / ]</span></div>
+          <div class="sc-row"><span>Toggle subtask Done</span><span class="sc-kbd">Space</span></div>
+          <div class="sc-row"><span>Add child / root subtask</span><span class="sc-kbd">C / A</span></div>
+          <div class="sc-row"><span>Rename focused subtask</span><span class="sc-kbd">Enter</span></div>
+          <div class="sc-row"><span>Delete branch (Undoable)</span><span class="sc-kbd">Delete</span></div>
+        </div>
+      </div>
+      <div class="sc-group sc-span-full">
+        <div class="sc-group-title">Jump to View</div>
+        <div class="sc-views-grid">
+          <div class="sc-row"><span>Overview</span><span class="sc-kbd">1</span></div>
+          <div class="sc-row"><span>Task Board</span><span class="sc-kbd">2</span></div>
+          <div class="sc-row"><span>Task List</span><span class="sc-kbd">3</span></div>
+          <div class="sc-row"><span>Calendar</span><span class="sc-kbd">4</span></div>
+          <div class="sc-row"><span>Email Activity</span><span class="sc-kbd">5</span></div>
+          <div class="sc-row"><span>Updates &amp; Reports</span><span class="sc-kbd">6</span></div>
+          <div class="sc-row"><span>HubSpot CLI</span><span class="sc-kbd">7</span></div>
+          <div class="sc-row"><span>Trash &amp; Archive</span><span class="sc-kbd">8</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn-save" onclick="closeModal('shortcutsOverlay')">Got it</button>
+    </div>
+  </div>
+</div>
+
+<!-- Animated Neon Waterfall Subtask Tree Popup -->
+<div class="overlay" id="subtaskTreeOverlay" onclick="if(event.target===this)closeSubtaskTreeModal()">
+  <div class="modal wt-modal" role="dialog" aria-modal="true" aria-label="Subtask Waterfall Tree">
+    <div class="modal-head wt-head">
+      <div>
+        <div class="modal-id" id="wtTaskMeta">WATERFALL SUBTASK TREE</div>
+        <div class="modal-title" id="wtTaskTitle">Task Subtasks</div>
+      </div>
+      <div class="wt-head-actions">
+        <select id="wtRootStatusSel" class="wt-status-sel" onchange="handleWtRootStatusChange(this.value)" aria-label="Task status"></select>
+        <button class="close-btn" type="button" onclick="closeSubtaskTreeModal()" aria-label="Close waterfall tree">×</button>
+      </div>
+    </div>
+    <div class="wt-summary-bar" id="wtSummaryBar"></div>
+    <div class="wt-add-bar">
+      <input type="text" id="wtRootSubInput" placeholder="Add a top-level subtask branch… (Press A anytime)" onkeydown="if(event.key==='Enter'){event.preventDefault();addSubtaskFromTree(null);}">
+      <button type="button" class="btn-save" onclick="addSubtaskFromTree(null)">+ Add Root Subtask</button>
+    </div>
+    <div class="wt-kbd-hint">
+      <span>Click any card to slide in details</span>
+      <span>Click empty space to slide out</span>
+      <span>Drag node to nest</span>
+      <span><kbd>↑↓</kbd> Navigate</span>
+      <span><kbd>[ ]</kbd> Status</span>
+      <span><kbd>Space</kbd> Done</span>
+      <span><kbd>C</kbd> Add Child</span>
+      <span><kbd>Del</kbd> Remove</span>
+      <span><kbd>Esc</kbd> Slide out / Close</span>
+    </div>
+    <div class="wt-workspace">
+      <div class="wt-canvas" id="wtCanvas" tabindex="0" onclick="if(!event.target.closest('.wt-node, .wt-inline-child-form, button, input, select, a')) closeWtInspector();">
+        <svg class="wt-wires" id="wtWiresSvg" aria-hidden="true"></svg>
+        <div class="wt-tree" id="wtTreeRoot"></div>
+      </div>
+      <aside class="wt-inspector" id="wtInspector" aria-label="Subtask details inspector" aria-hidden="true"></aside>
+    </div>
+  </div>
+</div>
+
+<!-- Add Client Asset / Artifact Link Modal -->
+<div class="overlay" id="addAssetOverlay" onclick="if(event.target===this)closeModal('addAssetOverlay')">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="aaModalTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">CLIENT ASSET / ARTIFACT</div>
+        <div class="modal-title" id="aaModalTitle">Add File Link or Artifact</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('addAssetOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="aaId">
+    <input type="hidden" id="aaAttachTaskId">
+    <div class="form-row"><label>File / Artifact Name</label><input type="text" id="aaName" placeholder="e.g. Homepage Redesign Figma or Brand Guidelines PDF"></div>
+    <div class="form-two">
+      <div class="form-row"><label>Client</label><select id="aaClient"></select></div>
+      <div class="form-row"><label>Folder</label>
+        <select id="aaFolder">
+          <option value="Brand">Brand</option>
+          <option value="Designs">Designs</option>
+          <option value="Code">Code</option>
+          <option value="Specs">Specs</option>
+          <option value="Deliverables">Deliverables</option>
+          <option value="Links">Links</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-two">
+      <div class="form-row"><label>Type</label>
+        <select id="aaKind">
+          <option value="link">External Link</option>
+          <option value="design">Design / Figma</option>
+          <option value="pdf">PDF / Document</option>
+          <option value="image">Image / Media</option>
+          <option value="code">Code / Snippet</option>
+          <option value="artifact">Artifact / Build</option>
+          <option value="file">File</option>
+        </select>
+      </div>
+      <div class="form-row"><label>URL (https://…)</label><input type="url" id="aaUrl" placeholder="https://www.figma.com/file/… or staging URL"></div>
+    </div>
+    <div class="form-row"><label>Notes / Description (optional)</label><textarea id="aaNotes" rows="3" placeholder="Usage instructions, version notes, or context…"></textarea></div>
+    <div class="modal-actions">
+      <button class="btn-cancel" type="button" onclick="closeModal('addAssetOverlay')">Cancel</button>
+      <button class="btn-save" type="button" onclick="saveAssetModal()">Save Asset</button>
+    </div>
+  </div>
+</div>
+
+<!-- Client Asset Preview Modal -->
+<div class="overlay" id="assetPreviewOverlay" onclick="if(event.target===this)closeModal('assetPreviewOverlay')">
+  <div class="modal asset-preview-modal" role="dialog" aria-modal="true" aria-labelledby="apTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id" id="apMeta">ASSET PREVIEW</div>
+        <div class="modal-title" id="apTitle">File</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('assetPreviewOverlay')" aria-label="Close">×</button>
+    </div>
+    <div id="apBody" class="asset-preview-body"></div>
+    <div id="apTasksBox" class="asset-tasks-box"></div>
+    <div class="modal-actions" id="apActions" style="justify-content:space-between;flex-wrap:wrap"></div>
+  </div>
+</div>
+
+<!-- Client Quick Action Link Modal -->
+<div class="overlay" id="quickLinkOverlay" onclick="if(event.target===this)closeModal('quickLinkOverlay')">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="qlModalTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">CLIENT QUICK ACTION</div>
+        <div class="modal-title" id="qlModalTitle">Add Quick Action Link</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('quickLinkOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="qlClientSlug">
+    <input type="hidden" id="qlId">
+    <div class="ql-presets" id="qlPresets">
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('HubSpot Dashboard','hubspot')">HubSpot Dashboard</button>
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('Edit Pages','edit')">Edit Pages</button>
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('Staging Site','staging')">Staging</button>
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('Live Site','live')">Live Site</button>
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('Figma / Designs','figma')">Figma</button>
+      <button type="button" class="dv-btn" onclick="applyQuickLinkPreset('Reference Link','ref')">Reference</button>
+    </div>
+    <div class="form-two">
+      <div class="form-row"><label>Action Label</label><input type="text" id="qlLabel" placeholder="e.g. HubSpot Edit Pages"></div>
+      <div class="form-row"><label>Type</label>
+        <select id="qlKind">
+          <option value="hubspot">HubSpot Dashboard</option>
+          <option value="edit">Edit Pages</option>
+          <option value="staging">Staging Link</option>
+          <option value="live">Live Website</option>
+          <option value="figma">Figma / Design</option>
+          <option value="docs">Docs / Drive</option>
+          <option value="ref">Important Reference</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row"><label>URL (https://…)</label><input type="url" id="qlUrl" placeholder="https://app.hubspot.com/…"></div>
+    <div class="form-row"><label>Short Note (optional)</label><input type="text" id="qlNote" placeholder="e.g. Production portal CMS pages"></div>
+    <div class="modal-actions">
+      <button class="btn-cancel" type="button" onclick="closeModal('quickLinkOverlay')">Cancel</button>
+      <button class="btn-save" type="button" onclick="saveQuickActionLink()">Save Quick Action</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating Bulk Task Action Bar -->
+<div class="bulk-bar" id="bulkActionBar" hidden role="region" aria-label="Bulk task actions">
+  <div class="bulk-count"><strong id="bulkCountNum">0</strong> selected</div>
+  <button type="button" class="dv-btn" onclick="selectAllVisibleTasks()">Select all</button>
+  <select id="bulkStatusSel" class="bulk-sel" aria-label="Move selected tasks to status"></select>
+  <button type="button" class="dv-btn primary" onclick="bulkMoveSelected()">Move</button>
+  <select id="bulkPriSel" class="bulk-sel" aria-label="Set priority for selected tasks">
+    <option value="">Priority…</option>
+    <option value="urgent">Urgent</option>
+    <option value="high">High</option>
+    <option value="normal">Normal</option>
+    <option value="low">Low</option>
+  </select>
+  <button type="button" class="dv-btn" onclick="bulkPrioritySelected()">Set Priority</button>
+  <button type="button" class="btn-archive-opt bulk-btn" onclick="bulkArchiveSelected()">Archive</button>
+  <button type="button" class="dv-btn danger" onclick="bulkTrashSelected()">Trash</button>
+  <button type="button" class="dv-btn" onclick="clearTaskSelection()">Clear</button>
+</div>
+
+<!-- Add / Edit Tool, Custom Command, or Local Shortcut Modal -->
+<div class="overlay" id="toolItemOverlay" onclick="if(event.target===this)closeModal('toolItemOverlay')">
+  <div class="modal tool-item-modal" role="dialog" aria-modal="true" aria-labelledby="toolModalTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">COMMAND CENTER TOOL</div>
+        <div class="modal-title" id="toolModalTitle">Add Tool or Command</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('toolItemOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="tiId">
+    <div class="sg-inline-alert" id="tiSecretAlert" hidden role="alert"></div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="tiName">Name</label>
+        <input type="text" id="tiName" placeholder="e.g. HubSpot Design Manager" maxlength="100">
+      </div>
+      <div class="form-row">
+        <label for="tiKind">Type</label>
+        <select id="tiKind" onchange="syncToolModalFields()">
+          <option value="web">Web App / Portal Link</option>
+          <option value="command">Custom Command (Copy-only)</option>
+          <option value="local">Local Tool Shortcut</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="tiCategory">Category</label>
+        <input type="text" id="tiCategory" list="toolCategoryList" placeholder="e.g. HubSpot, Dev, Analytics, Design" maxlength="40">
+        <datalist id="toolCategoryList">
+          <option value="HubSpot"></option>
+          <option value="Dev &amp; CLI"></option>
+          <option value="Analytics"></option>
+          <option value="Design"></option>
+          <option value="QA &amp; Launch"></option>
+          <option value="Local App"></option>
+          <option value="Docs &amp; Ops"></option>
+        </datalist>
+      </div>
+      <div class="form-row">
+        <label for="tiClient">Client Scope</label>
+        <select id="tiClient"></select>
+      </div>
+    </div>
+    <div class="form-row">
+      <label for="tiTarget" id="tiTargetLabel">URL (https://…)</label>
+      <textarea id="tiTarget" rows="2" placeholder="https://app.hubspot.com/…" oninput="updateToolModalPreview()"></textarea>
+      <div class="ti-hint" id="tiTargetHint">Use http:// or https:// links. Tokens and secret query params are blocked by Secret Guard.</div>
+      <div class="ti-var-chips" id="tiVarChips" hidden>
+        <span>Insert variable:</span>
+        <button type="button" class="ti-var-btn" onclick="insertToolVar('{{client_name}}')">{{client_name}}</button>
+        <button type="button" class="ti-var-btn" onclick="insertToolVar('{{portal_id}}')">{{portal_id}}</button>
+        <button type="button" class="ti-var-btn" onclick="insertToolVar('{{domain}}')">{{domain}}</button>
+        <button type="button" class="ti-var-btn" onclick="insertToolVar('{{theme_name}}')">{{theme_name}}</button>
+        <button type="button" class="ti-var-btn" onclick="insertToolVar('{{local_folder}}')">{{local_folder}}</button>
+      </div>
+      <div class="ti-live-preview mono" id="tiLivePreview" hidden></div>
+    </div>
+    <div class="form-row">
+      <label for="tiDescription">Description / Usage Note (optional)</label>
+      <input type="text" id="tiDescription" placeholder="When to use this tool — never paste access tokens or passwords" maxlength="240">
+    </div>
+    <div class="form-row">
+      <label class="ti-pin-check"><input type="checkbox" id="tiPinned"> Pin to top favorites strip</label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" type="button" onclick="closeModal('toolItemOverlay')">Cancel</button>
+      <button class="btn-save" type="button" onclick="saveToolItem()">Save Tool</button>
+    </div>
+  </div>
+</div>
+
+<!-- Security Rules & AI Guardrails Reference Modal -->
+<div class="overlay" id="securityRulesOverlay" onclick="if(event.target===this)closeModal('securityRulesOverlay')">
+  <div class="modal security-rules-modal" role="dialog" aria-modal="true" aria-labelledby="srTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">SECURITY &amp; GOVERNANCE</div>
+        <div class="modal-title" id="srTitle">App Security Rules &amp; AI Boundaries</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('securityRulesOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="sr-grid">
+      <section class="sr-panel">
+        <h3 class="sr-h sr-deny">Refused Everywhere (Secret Guard)</h3>
+        <p class="sr-p">The app actively refuses to save or transmit any of the following—even if pasted intentionally. Offending values are never echoed back into logs, alerts, or history.</p>
+        <ul class="sr-list">
+          <li>HubSpot Private App &amp; Personal Access Tokens (<code>pat-…</code>, <code>hapikey</code>)</li>
+          <li>API keys &amp; cloud tokens (<code>AIza…</code>, <code>sk-…</code>, <code>ghp_…</code>, <code>xoxb-…</code>, <code>AKIA…</code>)</li>
+          <li>Authorization <code>Bearer</code> tokens &amp; JWT credentials</li>
+          <li>PEM private key blocks</li>
+          <li>Explicit <code>password=</code>, <code>secret=</code>, or <code>access_token=</code> assignments</li>
+          <li>URLs containing embedded <code>user:pass@</code> or secret query params</li>
+        </ul>
+      </section>
+      <section class="sr-panel">
+        <h3 class="sr-h sr-warn">Human-Only (Blocked from AI Assistant)</h3>
+        <p class="sr-p">The AI assistant can only propose task creation, edits, moves, and priority changes—and requires your approval first.</p>
+        <ul class="sr-list">
+          <li><strong>Google Sheets Sync</strong> (approved AI runs save locally only)</li>
+          <li>Delete, Trash, Archive &amp; 3-second hold vault actions</li>
+          <li>Gmail sync, sending emails, or client messaging</li>
+          <li>Sign-in, OAuth sessions, secrets, &amp; workspace lock</li>
+          <li>Tools tab entries, custom commands &amp; local shortcuts</li>
+          <li>Documents, client assets, columns, settings &amp; demo data</li>
+        </ul>
+      </section>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-save" type="button" data-no-cta-delay="1" onclick="closeModal('securityRulesOverlay')">Got it</button>
+    </div>
+  </div>
+</div>
+
+<!-- Floating AI Assistant Launcher -->
+<button class="ai-fab" id="aiFab" type="button" onclick="toggleAiDrawer()" title="Open AI Dashboard Assistant (Alt+A)" aria-label="Open AI Dashboard Assistant" aria-controls="aiDrawer" aria-expanded="false">
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+  <span class="ai-fab-label">Assistant</span>
+</button>
+
+<!-- Global Slide-Out AI Dashboard Assistant Drawer -->
+<div class="ai-drawer-backdrop" id="aiDrawerBackdrop" hidden onclick="closeAiDrawer()"></div>
+<aside class="ai-drawer" id="aiDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="aiDrawerTitle">
+  <div class="ai-drawer-head">
+    <div class="ai-head-title-wrap">
+      <div class="ai-head-eyebrow">APPROVAL-FIRST ASSISTANT</div>
+      <div class="ai-head-title" id="aiDrawerTitle">Dashboard Assistant</div>
+    </div>
+    <div class="ai-head-actions">
+      <button type="button" class="dv-btn" onclick="openSecurityRulesModal()" title="View Security Rules &amp; AI boundaries">Rules</button>
+      <button type="button" class="close-btn" onclick="closeAiDrawer()" aria-label="Close AI Assistant">×</button>
+    </div>
+  </div>
+
+  <div class="ai-boundary-strip">
+    <span>Tasks only · Approval required · <strong>Local save only</strong> (manual Sheets sync)</span>
+  </div>
+
+  <div class="ai-drawer-tabs" role="tablist">
+    <button type="button" class="ai-tab active" id="aiTabAssistant" role="tab" aria-selected="true" onclick="switchAiDrawerTab('assistant')">Assistant</button>
+    <button type="button" class="ai-tab" id="aiTabHistory" role="tab" aria-selected="false" onclick="switchAiDrawerTab('history')">History <span class="ai-tab-count mono" id="aiHistoryCount">0</span></button>
+  </div>
+
+  <div class="ai-drawer-body" id="aiDrawerBody"></div>
+
+  <div class="ai-approval-bar" id="aiApprovalBar" hidden></div>
+
+  <div class="ai-composer" id="aiComposer">
+    <div class="sg-inline-alert" id="aiSecretAlert" hidden role="alert"></div>
+    <div class="ai-composer-top">
+      <label class="ai-scope-label" for="aiScopeSel">Scope:</label>
+      <select id="aiScopeSel" class="ai-scope-sel" aria-label="Task scope for assistant">
+        <option value="active">Current client</option>
+        <option value="all">All clients</option>
+      </select>
+      <span class="ai-kbd-hint">Ctrl+Enter</span>
+    </div>
+    <div class="ai-composer-row">
+      <textarea id="aiPromptInput" rows="2" placeholder="Ask to create, edit, move, or prioritize tasks… (no tokens or secrets)" maxlength="1800" oninput="clearAiSecretAlert()" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();submitAiAssistantPrompt();}"></textarea>
+      <button type="button" class="btn-save ai-send-btn" id="aiSendBtn" onclick="submitAiAssistantPrompt()">Plan</button>
+    </div>
+  </div>
+</aside>
+
+<!-- Add Custom Feature Node to System Flowchart Modal -->
+<div class="overlay" id="addFlowNodeOverlay" onclick="if(event.target===this)closeModal('addFlowNodeOverlay')">
+  <div class="modal flow-add-modal" role="dialog" aria-modal="true" aria-labelledby="fnModalTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">SYSTEM FLOWCHART REGISTRY</div>
+        <div class="modal-title" id="fnModalTitle">Add Feature Node</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('addFlowNodeOverlay')" aria-label="Close" title="Close dialog">×</button>
+    </div>
+    <div class="sg-inline-alert" id="fnSecretAlert" hidden role="alert"></div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="fnTitle">Feature / Action Title</label>
+        <input type="text" id="fnTitle" placeholder="e.g. Weekly SLA Digest" maxlength="80">
+      </div>
+      <div class="form-row">
+        <label for="fnCategory">Category</label>
+        <select id="fnCategory">
+          <option value="feature">Feature</option>
+          <option value="integration">Integration</option>
+          <option value="security">Security / Guardrail</option>
+          <option value="loop">Loop / Automation</option>
+          <option value="tech">Technology</option>
+          <option value="failure">Failure / Recovery</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="fnParent">Parent Node (Waterfall Origin)</label>
+        <select id="fnParent"></select>
+      </div>
+      <div class="form-row">
+        <label for="fnLinks">Spiderweb Dependency IDs (optional, comma-separated)</label>
+        <input type="text" id="fnLinks" placeholder="e.g. secret-guard, undo-loop">
+      </div>
+    </div>
+    <div class="form-row">
+      <label for="fnPurpose">General Purpose &amp; Trigger</label>
+      <textarea id="fnPurpose" rows="2" placeholder="What this feature does and where it starts from…" maxlength="320"></textarea>
+    </div>
+    <div class="form-row">
+      <label for="fnSteps">Steps (one per line)</label>
+      <textarea id="fnSteps" rows="3" placeholder="User clicks action&#10;Validate inputs&#10;Persist locally &amp; render" maxlength="600"></textarea>
+    </div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="fnEdits">Edit Options (comma-separated)</label>
+        <input type="text" id="fnEdits" placeholder="Create, Edit, Reorder, Delete" maxlength="200">
+      </div>
+      <div class="form-row">
+        <label for="fnTech">Technologies Used</label>
+        <input type="text" id="fnTech" placeholder="Vanilla JS, Express, Gemini…" maxlength="200">
+      </div>
+    </div>
+    <div class="form-row">
+      <label for="fnFail">If It Fails (What happens &amp; recovery)</label>
+      <input type="text" id="fnFail" placeholder="Shows clear error toast, keeps prior data intact, offers Retry" maxlength="240">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" type="button" onclick="closeModal('addFlowNodeOverlay')" title="Close without adding node">Cancel</button>
+      <button class="btn-save" type="button" onclick="saveCustomFlowNode()" title="Save this feature node into the interactive Flowchart &amp; spiderweb map">Add to Flowchart</button>
+    </div>
+  </div>
+</div>
+
+<!-- PC Auto-Start & Standalone App Install Modal -->
+<div class="overlay" id="autoStartOverlay" onclick="if(event.target===this)closeModal('autoStartOverlay')">
+  <div class="modal autostart-modal" role="dialog" aria-modal="true" aria-labelledby="autoStartTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">PC STARTUP &amp; APP</div>
+        <div class="modal-title" id="autoStartTitle">Auto-Start on PC Boot</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('autoStartOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="as-note">
+      Browsers block websites from silently editing your PC startup settings for security. Use the quick one-time setup below so this dashboard opens automatically every time you turn on your computer and shows today's Google Calendar meetings &amp; tasks right away.
+    </div>
+    <div class="as-card" id="asInstallCard">
+      <div class="as-card-head">
+        <div>
+          <strong>1. Install as Standalone Desktop App</strong>
+          <div class="as-sub">Runs in its own clean app window without browser tabs.</div>
+        </div>
+        <button type="button" class="dv-btn primary" id="btnPwaInstall" onclick="triggerPwaInstall()" title="Install this dashboard as a standalone desktop app">Install App</button>
+      </div>
+      <div class="as-status" id="asInstallHint">Click <b>Install App</b> or use the install icon in your browser's address bar.</div>
+    </div>
+    <div class="as-card">
+      <strong>2. Startup Dashboard URL (Chrome / Edge / Brave)</strong>
+      <div class="as-sub">Paste into Browser Settings → <b>On startup → Open a specific page</b>:</div>
+      <div class="as-copy-row">
+        <code id="asStartupUrl"></code>
+        <button type="button" class="dv-btn" onclick="copyTextValue(document.getElementById('asStartupUrl').textContent, 'Startup URL copied')" title="Copy startup URL">Copy URL</button>
+      </div>
+    </div>
+    <div class="as-card">
+      <strong>3. Windows PC Auto-Start Shortcut</strong>
+      <div class="as-sub">Press <b>Win + R</b>, type <code>shell:startup</code>, press Enter, then add a shortcut targeting this command:</div>
+      <div class="as-copy-row">
+        <code id="asWinCmd"></code>
+        <button type="button" class="dv-btn" onclick="copyTextValue(document.getElementById('asWinCmd').textContent, 'Windows startup command copied')" title="Copy Windows startup command">Copy</button>
+      </div>
+    </div>
+    <div class="as-card">
+      <strong>4. macOS Login Items</strong>
+      <div class="as-sub">After installing the app above, open <b>System Settings → General → Login Items → Open at Login</b> and click <b>+</b> to add <b>HubSpot Client Commands Center</b>.</div>
+    </div>
+    <label class="as-toggle-row">
+      <input type="checkbox" id="asShowAgendaCheck" onchange="updateSetting('showStartupAgenda', this.checked)">
+      <span><b>Show Today's Upcoming Agenda automatically</b> when opening the dashboard on startup</span>
+    </label>
+    <div class="modal-actions">
+      <button class="btn-save" type="button" onclick="closeModal('autoStartOverlay')">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Edit Quick Command Button Modal -->
+<div class="overlay" id="quickCmdOverlay" onclick="if(event.target===this)closeModal('quickCmdOverlay')">
+  <div class="modal" style="max-width:540px">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">Quick Commands Bar</div>
+        <div class="modal-title" id="qcModalTitle">Add Quick Command</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('quickCmdOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="qcId">
+    <div class="form-two">
+      <div class="form-row">
+        <label for="qcLabel">Button label</label>
+        <input type="text" id="qcLabel" placeholder="e.g. Git Status" maxlength="40">
+      </div>
+      <div class="form-row">
+        <label for="qcColor">Accent color</label>
+        <select id="qcColor">
+          <option value="blue">Blue</option>
+          <option value="green">Green</option>
+          <option value="orange">Orange</option>
+          <option value="purple">Purple</option>
+          <option value="rose">Rose</option>
+          <option value="slate">Slate</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <label for="qcCommand">Terminal command</label>
+      <input type="text" id="qcCommand" class="mono" placeholder="e.g. git status, node -v, npm run build, hs accounts list" maxlength="400">
+    </div>
+    <div class="nc-hint">Safe read-only/diagnostic commands run live inside the built-in terminal (<code>pwd</code>, <code>ls</code>, <code>date</code>, <code>whoami</code>, <code>uname</code>, <code>echo</code>, <code>node -v</code>, <code>node --check</code>, <code>npm run build/lint</code>, <code>git status/log/branch/diff</code>). Shell chains or local PC commands (like <code>hs cms watch</code>) open with 1-click Copy &amp; downloadable launcher script.</div>
+    <div class="form-two">
+      <div class="form-row">
+        <label for="qcCwd">Working subfolder (optional)</label>
+        <input type="text" id="qcCwd" class="mono" placeholder="e.g. public (relative to workspace)">
+      </div>
+      <div class="form-row">
+        <label for="qcMode">Run mode</label>
+        <select id="qcMode">
+          <option value="auto">Built-in terminal (auto-fallback)</option>
+          <option value="local">Local PC launcher only</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <label for="qcDesc">Tooltip / note (optional)</label>
+      <input type="text" id="qcDesc" placeholder="Short description of what this command does" maxlength="160">
+    </div>
+    <div class="modal-actions" style="justify-content:space-between">
+      <button type="button" class="dv-btn danger" id="qcDeleteBtn" onclick="deleteQuickCommandFromModal()" hidden>Delete</button>
+      <div style="display:flex;gap:8px;margin-left:auto">
+        <button type="button" class="btn-cancel" onclick="closeModal('quickCmdOverlay')">Cancel</button>
+        <button type="button" class="btn-save" onclick="saveQuickCommandForm()">Save Button</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Dockable Built-In Quick Terminal Drawer -->
+<section class="quick-term-drawer" id="quickTerminalDrawer" aria-label="Quick Terminal" hidden>
+  <div class="qt-head">
+    <div class="qt-head-left">
+      <span class="qt-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="qt-title">Terminal</span>
+      <span class="qt-cwd mono" id="qtCwdChip">./</span>
+      <span class="qt-status" id="qtStatusPill">Ready</span>
+    </div>
+    <div class="qt-head-actions">
+      <button type="button" class="qt-btn" onclick="openQuickCmdModal()" title="Add a custom command button">+ Command</button>
+      <button type="button" class="qt-btn" onclick="copyTerminalOutput()" title="Copy terminal output">Copy Output</button>
+      <button type="button" class="qt-btn" onclick="clearTerminalOutput()" title="Clear terminal history">Clear</button>
+      <button type="button" class="qt-btn" id="qtSizeBtn" onclick="toggleTerminalSize()" title="Expand or restore terminal height">Expand</button>
+      <button type="button" class="qt-btn qt-close" onclick="closeQuickTerminal()" title="Close terminal" aria-label="Close terminal">×</button>
+    </div>
+  </div>
+  <div class="qt-body mono" id="qtOutput" role="log" aria-live="polite"></div>
+  <form class="qt-input-row" onsubmit="handleTerminalInputSubmit(event)">
+    <span class="qt-prompt mono" aria-hidden="true">$</span>
+    <input type="text" id="qtCommandInput" class="mono" placeholder="Type a command (e.g. git status, ls, node -v, npm run lint) and press Enter…" autocomplete="off" spellcheck="false" onkeydown="handleTerminalInputKey(event)">
+    <button type="submit" class="qt-run-btn" id="qtRunBtn">Run</button>
+  </form>
+</section>
+
+<!-- One-Time App Lock Recovery Key Modal -->
+<div class="overlay" id="recoveryKeyModalOverlay" onclick="if(event.target===this)closeRecoveryKeyModal()">
+  <div class="modal" style="max-width:480px" role="dialog" aria-label="Save your recovery key">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">Security Recovery</div>
+        <div class="modal-title" id="rkModalTitle">Save Your Recovery Key</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeRecoveryKeyModal()" aria-label="Close">×</button>
+    </div>
+    <p class="cd-helper-note" style="margin-top:0">Use this key on the lock screen under <b>Forgot password?</b> if you ever forget your App Lock password. Only a salted hash is stored — this key is shown <b>once</b>.</p>
+    <div class="rk-key-box mono" id="rkKeyDisplay">HS-XXXX-XXXX-XXXX-XXXX</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
+      <button type="button" class="dv-btn primary" onclick="copyRecoveryKeyOnce()">Copy Key</button>
+      <button type="button" class="dv-btn" onclick="downloadRecoveryKeyOnce()">Download .txt</button>
+    </div>
+    <label class="ev-check-label" style="font-size:12px;margin-top:6px">
+      <input type="checkbox" id="rkSavedCheck" onchange="document.getElementById('rkDoneBtn').disabled=!this.checked">
+      I have saved this recovery key somewhere safe
+    </label>
+    <div class="modal-actions">
+      <button type="button" class="btn-save" id="rkDoneBtn" onclick="closeRecoveryKeyModal()" disabled>Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- Human-Only Consent Gate for Push / Pull / Fetch-Overwrite / Revert / Live Sync -->
+<div class="overlay" id="humanConsentOverlay" onclick="if(event.target===this)closeModal('humanConsentOverlay')">
+  <div class="modal consent-modal" role="alertdialog" aria-labelledby="hcTitle" aria-describedby="hcDesc">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">HUMAN-ONLY CONSENT GATE</div>
+        <div class="modal-title" id="hcTitle">Review Command Before Running</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('humanConsentOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="consent-meta-row">
+      <span class="consent-pill" id="hcTargetPill">Target</span>
+      <span class="consent-pill" id="hcClientPill">Client</span>
+      <span class="consent-risk-pill" id="hcRiskPill">LIVE SYNC</span>
+    </div>
+    <p class="consent-desc" id="hcDesc">This action can modify files or affect a live HubSpot portal or GitHub repository. AI assistants are strictly blocked from triggering or overriding this gate.</p>
+    <div class="consent-cmd-label">Exact command preview</div>
+    <pre class="consent-cmd-box mono" id="hcCommandPreview"></pre>
+    <div class="consent-checks">
+      <label class="consent-check-item">
+        <input type="checkbox" id="hcCheckHuman" onchange="updateHumanConsentUI()">
+        <span>I am a <b>human</b> reviewing this exact client, target, and command.</span>
+      </label>
+      <label class="consent-check-item">
+        <input type="checkbox" id="hcCheckImpact" onchange="updateHumanConsentUI()">
+        <span id="hcImpactText">I understand this action can overwrite code or affect a live project environment.</span>
+      </label>
+    </div>
+    <div class="consent-type-wrap" id="hcTypeWrap" hidden>
+      <label class="field-label" for="hcTypeInput">Type <code id="hcTypeExpected">CONFIRM</code> (or client slug) to unlock</label>
+      <input type="text" id="hcTypeInput" class="dlg-input mono" autocomplete="off" spellcheck="false" placeholder="CONFIRM" oninput="updateHumanConsentUI()">
+    </div>
+    <div class="modal-actions consent-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('humanConsentOverlay')">Cancel</button>
+      <div class="consent-action-btns">
+        <button type="button" class="dv-btn" id="hcDownloadMacBtn" onclick="executeHumanConsentAction('sh')" disabled>Download .command</button>
+        <button type="button" class="dv-btn" id="hcDownloadWinBtn" onclick="executeHumanConsentAction('bat')" disabled>Download .bat</button>
+        <button type="button" class="btn-save" id="hcCopyBtn" onclick="executeHumanConsentAction('copy')" disabled>Approve &amp; Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Add / Edit Custom Per-Client Git Command Modal -->
+<div class="overlay" id="gitCustomCmdOverlay" onclick="if(event.target===this)closeModal('gitCustomCmdOverlay')">
+  <div class="modal" style="max-width:520px" role="dialog" aria-labelledby="gcModalTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">PER-CLIENT GIT ACTION</div>
+        <div class="modal-title" id="gcModalTitle">Add Custom Git Command</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('gitCustomCmdOverlay')" aria-label="Close">×</button>
+    </div>
+    <input type="hidden" id="gcClientSlug">
+    <input type="hidden" id="gcCmdId">
+    <div class="form-row"><label>Action label</label><input type="text" id="gcLabel" placeholder="e.g. Deploy Staging Branch Status"></div>
+    <div class="form-row"><label>Command (supports {folder}, {branch}, {slug}, {repo})</label><input type="text" id="gcCommand" class="mono" placeholder="git log --oneline -n 5"></div>
+    <div class="form-row"><label>Risk level</label>
+      <select id="gcRisk">
+        <option value="safe">Safe Read-Only (status, log, diff)</option>
+        <option value="local">Local Change (init, add, commit — consent checked)</option>
+        <option value="remote">High-Risk / Remote Sync / Revert (full human consent gate)</option>
+      </select>
+    </div>
+    <div class="form-row"><label>Description (optional)</label><input type="text" id="gcDesc" placeholder="Short plain-English description of what this command does"></div>
+    <div class="nc-git-note" style="margin-bottom:8px">Safety lock: commands containing push, pull, fetch, reset, revert, restore, checkout, clean, rebase, or rm always trigger the full Human Consent Gate regardless of selected risk level.</div>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('gitCustomCmdOverlay')">Cancel</button>
+      <button type="button" class="btn-save" onclick="saveGitCustomCmd()">Save Command</button>
+    </div>
+  </div>
+</div>
+
+<!-- CMS Bulk Editor Human Diff Review Gate (Draft / Clone ONLY — never publishes live) -->
+<div class="overlay" id="cmsDiffConsentOverlay" onclick="if(event.target===this)closeModal('cmsDiffConsentOverlay')">
+  <div class="modal consent-modal cms-diff-modal" role="alertdialog" aria-labelledby="cdcTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">Human Diff Review Gate</div>
+        <div class="modal-title" id="cdcTitle">Review Staged CMS Draft Changes</div>
+      </div>
+      <button class="close-btn" type="button" onclick="closeModal('cmsDiffConsentOverlay')" aria-label="Close">×</button>
+    </div>
+    <div class="cms-diff-meta" id="cdcMeta"></div>
+    <p class="consent-desc">Changes are sent <b>strictly as unpublished drafts or cloned staging pages</b>. No live publish call is ever made by this workspace. AI assistants cannot trigger or override this gate.</p>
+    <div class="cms-diff-list" id="cdcDiffList"></div>
+    <div class="consent-checks">
+      <label class="consent-check-item">
+        <input type="checkbox" id="cdcCheckHuman" onchange="updateCmsDiffConsentUI()">
+        <span>I am a <b>human</b> who reviewed every before/after diff above for this client portal.</span>
+      </label>
+      <label class="consent-check-item">
+        <input type="checkbox" id="cdcCheckDraftOnly" onchange="updateCmsDiffConsentUI()">
+        <span>I understand these updates will modify <b>drafts / new staging clones</b> inside HubSpot and I will inspect them before publishing live.</span>
+      </label>
+    </div>
+    <div class="consent-type-wrap">
+      <label class="field-label" for="cdcTypeInput">Type <code id="cdcTypeExpected">CONFIRM</code> (or the client slug) to unlock</label>
+      <input type="text" id="cdcTypeInput" class="dlg-input mono" autocomplete="off" spellcheck="false" placeholder="CONFIRM" oninput="updateCmsDiffConsentUI()">
+    </div>
+    <div class="modal-actions consent-actions">
+      <button type="button" class="btn-cancel" onclick="closeModal('cmsDiffConsentOverlay')">Cancel</button>
+      <div class="consent-action-btns">
+        <button type="button" class="dv-btn" onclick="exportCmsBatchJson()">Export Dry-Run JSON</button>
+        <button type="button" class="btn-save" id="cdcExecuteBtn" onclick="executeCmsApprovedBatch()" disabled>Push Approved Drafts</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="email-alert-stack" id="newEmailAlerts" aria-live="polite"></div>
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <span id="toastText"></span>
+  <button type="button" class="toast-undo-btn" id="toastUndoBtn" onclick="undoLastAction()" hidden>Undo</button>
+</div>
+
+<script src="/vendor/xlsx.full.min.js" defer></script>
+<script type="module" src="/workspace-services.js"></script>
+<script src="/app.js" defer></script>
+</body>
+</html>

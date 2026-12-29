@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "HubSpot Client Commands Center",
+  "short_name": "HubCmd",
+  "description": "Manage HubSpot client tasks, Google Calendar bookings, meetings, Gmail briefings, docs, assets, and tools in one workspace.",
+  "start_url": "/?startup=1",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/assets/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

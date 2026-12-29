@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-# Auto-open the task UI 20s after login.
-sleep 20
-exec python3 "$(dirname "$0")/../bin/hubui.py"
