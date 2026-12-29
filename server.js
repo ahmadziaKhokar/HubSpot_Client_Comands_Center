@@ -5,9 +5,11 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import './public/help-manual.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const HELP_MANUAL_DATA = globalThis.HELP_MANUAL_DATA;
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -1590,6 +1592,9 @@ app.post('/api/assistant/plan', async (req, res) => {
   const taskMap = new Map(tasks.map((t) => [t.id, t]));
 
   const blockedIntents = detectBlockedIntents(prompt);
+  const helpGuideContext = HELP_MANUAL_DATA && typeof HELP_MANUAL_DATA.buildAiContext === 'function'
+    ? HELP_MANUAL_DATA.buildAiContext(prompt)
+    : null;
   const todayIso = new Date().toISOString().slice(0, 10);
   const runId = `airun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -1598,8 +1603,8 @@ app.post('/api/assistant/plan', async (req, res) => {
       id: `${runId}-ctx`,
       order: 1,
       kind: 'context',
-      title: 'Inspected safe task snapshot',
-      summary: `Read ${tasks.length} task(s), ${clients.length} client(s), and ${statuses.length} column(s) (${scope === 'active' && activeClient ? `scope: ${activeClient}` : 'scope: all clients'}). Excluded Tools, Custom Commands, Docs, Assets, Emails, and secrets.`,
+      title: 'Inspected safe task snapshot & Help Guide',
+      summary: `Read ${tasks.length} task(s), ${clients.length} client(s), ${statuses.length} column(s), and ${helpGuideContext ? helpGuideContext.totalTopics : 0} built-in Help Guide topics (${scope === 'active' && activeClient ? `scope: ${activeClient}` : 'scope: all clients'}). Excluded Tools, Custom Commands, Docs, Assets, Emails, and secrets.`,
       status: 'done',
     },
   ];
@@ -1620,12 +1625,15 @@ app.post('/api/assistant/plan', async (req, res) => {
       model: 'gemini-helium',
       store: false,
       system_instruction: [
-        'You are the transparent task-planning assistant inside HubSpot Client Commands Center.',
+        'You are the transparent task-planning and Help Guide assistant inside HubSpot Client Commands Center.',
+        'HELP GUIDE ACCESS (ALWAYS ON):',
+        '- You have built-in read access to the complete public User Manual in input.helpGuide (catalog + relevantGuides).',
+        '- When the user asks how, where, or why to use any feature (including Client Status, CMS Bulk Editor, Git/GitHub, Human Consent Gate, Docs, Assets, Terminal, App Lock recovery, Backups, Themes, or Shortcuts), answer clearly in plain English with Why, Where, How steps, and a short example based strictly on input.helpGuide.',
         'STRICT RULES:',
         '- You may ONLY propose task changes using the 4 provided tools: create_task, edit_task, move_task, set_task_priority.',
         '- You do NOT execute changes directly; every tool call is shown to a human for approval first.',
-        '- You CANNOT sync to Google Sheets, delete/trash/archive items, send emails, read/save secrets or API tokens, modify docs/assets/settings/columns, toggle demo data, or read/run custom commands or local tools.',
-        '- If the user asks for any prohibited action, briefly state in plain text that it is restricted to human action and only propose allowed task changes if applicable.',
+        '- You CANNOT sync to Google Sheets, delete/trash/archive items, send emails, read/save secrets or API tokens, modify docs/assets/settings/columns, toggle demo data, run Git/GitHub push/pull/revert, invoke CMS bulk edits, or read/run custom commands or local tools.',
+        '- If the user asks for any prohibited action, briefly explain in plain text that it is restricted to human action and point them to the exact tab/steps from input.helpGuide (still propose allowed task changes if applicable).',
         '- Use exact existing taskId values and exact status IDs from the provided snapshot.',
         '- Never invent or repeat secrets, tokens, or credentials.',
         `- Today is ${todayIso}. Default active client context: ${scope === 'active' && activeClient ? activeClient : 'all clients'}.`,
@@ -1637,6 +1645,7 @@ app.post('/api/assistant/plan', async (req, res) => {
         availableStatuses: statuses,
         clients,
         tasks,
+        helpGuide: helpGuideContext,
       }),
       tools: ASSISTANT_TOOL_DECLARATIONS,
       generation_config: { thinking_level: 'low' },
@@ -2705,6 +2714,14 @@ function normalizeCmsPage(p, type) {
     moduleFields: extractModuleFields(p?.layoutSections),
   };
 }
+
+app.get('/api/help-manual', (_req, res) => {
+  res.json({
+    categories: HELP_MANUAL_DATA.CATEGORIES,
+    suggestions: HELP_MANUAL_DATA.CONTEXT_SUGGESTIONS,
+    entries: HELP_MANUAL_DATA.ENTRIES,
+  });
+});
 
 app.get('/api/hubspot-cms/status', (req, res) => {
   if (!guardCmsRequest(req, res)) return;

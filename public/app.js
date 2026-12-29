@@ -51,6 +51,7 @@ const VIEW_TITLES = {
   support: 'Critical & Support',
   vault: 'Trash & Archive',
   settings: 'Settings & Rules',
+  help: 'Help Guide & Manual',
 };
 
 let STORE = null;
@@ -3349,6 +3350,7 @@ function renderAll() {
   else if (currentView === 'support' && isModuleEnabled('support')) renderSupport();
   else if (currentView === 'vault' && isModuleEnabled('vault')) renderVault();
   else if (currentView === 'settings') renderSettings();
+  else if (currentView === 'help') renderHelpGuideView();
   requestAnimationFrame(() => wireCollapsibleBoxes(document.getElementById('mainContent')));
 }
 
@@ -9320,6 +9322,8 @@ function setView(v) {
   document.getElementById('supportWrap').style.display = v === 'support' ? 'block' : 'none';
   document.getElementById('vaultWrap').style.display = v === 'vault' ? 'block' : 'none';
   document.getElementById('settingsWrap').style.display = v === 'settings' ? 'block' : 'none';
+  const helpWrapEl = document.getElementById('helpWrap');
+  if (helpWrapEl) helpWrapEl.style.display = v === 'help' ? 'block' : 'none';
   document.getElementById('taskToolbar').style.display = isBoardMode ? 'flex' : 'none';
   document.getElementById('boardViewTabs').style.display = showTopViewTabs ? 'flex' : 'none';
   document.getElementById('checkPanel').style.display = isBoardMode || v === 'daily' ? 'block' : 'none';
@@ -9337,7 +9341,7 @@ function setView(v) {
   const wrapMap = {
     overview: 'overviewWrap', board: 'boardWrap', list: 'listWrap', calendar: 'calWrap',
     gantt: 'ganttWrap', table: 'tableWrap', cli: 'cliWrap', 'cms-bulk': 'cmsBulkWrap', activity: 'activityWrap',
-    updates: 'updatesWrap', 'ai-audit': 'aiAuditWrap', docs: 'docsWrap', tools: 'toolsWrap', flowchart: 'flowchartWrap', support: 'supportWrap', vault: 'vaultWrap', settings: 'settingsWrap',
+    updates: 'updatesWrap', 'ai-audit': 'aiAuditWrap', docs: 'docsWrap', tools: 'toolsWrap', flowchart: 'flowchartWrap', support: 'supportWrap', vault: 'vaultWrap', settings: 'settingsWrap', help: 'helpWrap',
   };
   const activeEl = document.getElementById(wrapMap[v]);
   if (activeEl) {
@@ -9815,7 +9819,7 @@ function buildCmdPaletteItems(qRaw) {
       ['calendar', 'Calendar'], ['gantt', 'Gantt'], ['table', 'Table'],
       ['docs', 'Docs & Assets'], ['activity', 'Email Activity'], ['ai-audit', 'AI Audit Log'],
       ['tools', 'Tools & Commands'], ['flowchart', 'System Waterfall'], ['cli', 'HubSpot CLI'],
-      ['updates', 'Updates & Reports'], ['support', 'Critical & Support'], ['vault', 'Trash & Archive'], ['settings', 'Settings & Rules'],
+      ['updates', 'Updates & Reports'], ['support', 'Critical & Support'], ['vault', 'Trash & Archive'], ['settings', 'Settings & Rules'], ['help', 'Help Guide & Manual'],
     ].forEach(([v, lbl]) => {
       items.push({ group: 'Views', label: lbl, meta: 'View', run: () => setView(v) });
     });
@@ -10174,12 +10178,27 @@ function buildCmdPaletteItems(qRaw) {
     ['calendar', 'Calendar'], ['gantt', 'Gantt'], ['table', 'Table'],
     ['cli', 'HubSpot CLI'], ['activity', 'Email Activity'], ['ai-audit', 'AI Audit Log'],
     ['updates', 'Updates & Reports'], ['docs', 'Docs & Assets'], ['tools', 'Tools & Commands'],
-    ['flowchart', 'System Waterfall'], ['support', 'Critical & Support'], ['vault', 'Trash & Archive'], ['settings', 'Settings & Rules'],
+    ['flowchart', 'System Waterfall'], ['support', 'Critical & Support'], ['vault', 'Trash & Archive'], ['settings', 'Settings & Rules'], ['help', 'Help Guide & Manual'],
   ].forEach(([v, lbl]) => {
     if (textMatchesTerms(`${lbl} ${v}`, kw) && kw.length > 0) {
       items.push({ group: 'Views', label: lbl, meta: 'View', terms: kw, run: () => setView(v) });
     }
   });
+
+  // --- 11. Help Guide & User Manual ---
+  if (kw.length > 0 && window.HELP_MANUAL_DATA && typeof window.HELP_MANUAL_DATA.search === 'function') {
+    window.HELP_MANUAL_DATA.search(qRaw, { category: 'all' }).slice(0, 6).forEach(({ entry }) => {
+      items.push({
+        group: 'Help Guide & Manual',
+        label: entry.title,
+        meta: entry.shortcut || 'Guide',
+        where: entry.where.split(';')[0],
+        snippet: entry.summary,
+        terms: kw,
+        run: () => openHelpGuideWithQuery(entry.title),
+      });
+    });
+  }
 
   [
     ['New Task', 'N', () => openAddTask()],
@@ -10191,6 +10210,7 @@ function buildCmdPaletteItems(qRaw) {
     ['Toggle Lite / Performance Mode', 'Speed', () => toggleLiteMode()],
     ['Open Waterfall Subtask Tree', 'W', () => openSubtaskTreeModal(focusedTaskId || currentDetailId)],
     ['Keyboard Shortcuts Guide', '?', () => openShortcutsModal()],
+    ['Open User Manual & Help Guide', 'Guide', () => setView('help')],
     ['Client Status Report / Email Draft', '6', () => setView('updates')],
     ['Sync Email', 'Action', () => runStartupGmailSync(true)],
     ['Undo Last Action', 'Ctrl+Z', () => undoLastAction()],
@@ -10202,7 +10222,7 @@ function buildCmdPaletteItems(qRaw) {
     }
   });
 
-  return { items: items.slice(0, 50), intent };
+  return { items: items.slice(0, 56), intent };
 }
 
 function renderCmdPaletteResults() {
@@ -13055,12 +13075,12 @@ function renderAiDrawer() {
     body.innerHTML = `
       <div class="ai-empty">
         <div class="ai-empty-title">Transparent Task Assistant</div>
-        <p>Describe what you want organized. I will inspect safe task metadata, show every reasoning step and <code>before → after</code> diff, and wait for your approval.</p>
+        <p>Describe what you want organized—or ask how any feature works. I have built-in access to the complete <b>Help Guide</b> and safe task metadata, show every reasoning step, and wait for your approval before editing tasks.</p>
         <div class="ai-starter-list">
           <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('Create 2 launch QA tasks for ${esc(clLabel)} due this Friday with high priority')">+ Create 2 launch QA tasks</button>
           <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('Review my current tasks and suggest which ones should be prioritized urgent')">↑ Recommend urgent priorities</button>
-          <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('Move any completed-sounding tasks to Revision or Done with a short explanation')">→ Review &amp; move stalled tasks</button>
-          <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('Draft a task to audit responsive mobile spacing and HubSpot header links')">✎ Add mobile QA audit task</button>
+          <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('How do I check client status and revert local Git changes safely?')">? How to check status &amp; Git revert</button>
+          <button type="button" class="ai-starter-btn" onclick="useAiStarterPrompt('Explain how the CMS Bulk Editor works and why drafts are protected')">? How CMS Bulk Editor works</button>
         </div>
       </div>
     `;
@@ -18003,6 +18023,382 @@ function renderCmsBulkView() {
       </div>`).join('')}
     </div>
   </div>` : ''}`;
+}
+
+// ================================================================
+// USER MANUAL & HELP GUIDE (Smart Context Search + AI-Accessible)
+// ================================================================
+
+const helpGuideState = {
+  query: '',
+  category: 'all',
+  compact: false,
+  expandedIds: new Set(),
+};
+
+function getHelpManualData() {
+  return window.HELP_MANUAL_DATA || { CATEGORIES: [], CONTEXT_SUGGESTIONS: [], ENTRIES: [], search: () => [], tokenize: () => [] };
+}
+
+function openHelpGuideWithQuery(query) {
+  helpGuideState.query = String(query || '').trim();
+  helpGuideState.category = 'all';
+  setView('help');
+  const inp = document.getElementById('helpSearchInput');
+  if (inp) {
+    inp.value = helpGuideState.query;
+    inp.focus();
+  }
+  renderHelpGuideResults();
+}
+
+function setHelpCategory(catId) {
+  helpGuideState.category = catId || 'all';
+  document.querySelectorAll('#helpCategoryBar .help-cat-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.cat === helpGuideState.category);
+  });
+  renderHelpGuideResults();
+}
+
+function applyHelpSuggestion(text) {
+  helpGuideState.query = String(text || '');
+  helpGuideState.category = 'all';
+  const inp = document.getElementById('helpSearchInput');
+  if (inp) {
+    inp.value = helpGuideState.query;
+    inp.focus();
+  }
+  document.querySelectorAll('#helpCategoryBar .help-cat-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.cat === 'all');
+  });
+  renderHelpGuideResults();
+}
+
+function clearHelpSearch() {
+  helpGuideState.query = '';
+  const inp = document.getElementById('helpSearchInput');
+  if (inp) {
+    inp.value = '';
+    inp.focus();
+  }
+  renderHelpGuideResults();
+}
+
+function toggleHelpCompactMode() {
+  helpGuideState.compact = !helpGuideState.compact;
+  helpGuideState.expandedIds.clear();
+  const btn = document.getElementById('helpCompactToggle');
+  if (btn) btn.textContent = helpGuideState.compact ? 'Expand All' : 'Compact List';
+  renderHelpGuideResults();
+}
+
+function toggleHelpEntryCard(id) {
+  if (helpGuideState.expandedIds.has(id)) helpGuideState.expandedIds.delete(id);
+  else helpGuideState.expandedIds.add(id);
+  renderHelpGuideResults();
+}
+
+function runHelpEntryAction(entryId) {
+  const data = getHelpManualData();
+  const entry = (data.ENTRIES || []).find((e) => e.id === entryId);
+  if (!entry) return;
+  if (entry.action) {
+    if (entry.action === 'openAddTask' && typeof openAddTask === 'function') return openAddTask();
+    if (entry.action === 'openNewClientWizard' && typeof openNewClientWizard === 'function') return openNewClientWizard();
+    if (entry.action === 'toggleAiDrawer' && typeof toggleAiDrawer === 'function') return toggleAiDrawer();
+    if (entry.action === 'openCmdPalette' && typeof openCmdPalette === 'function') return openCmdPalette();
+    if (entry.action === 'openShortcutsModal' && typeof openShortcutsModal === 'function') return openShortcutsModal();
+    if (entry.action === 'toggleDemoData' && typeof toggleDemoData === 'function') return toggleDemoData();
+  }
+  if (entry.view) {
+    setView(entry.view);
+  }
+}
+
+function askAiAboutHelpEntry(entryId) {
+  const data = getHelpManualData();
+  const entry = (data.ENTRIES || []).find((e) => e.id === entryId);
+  if (!entry) return;
+  if (!isModuleEnabled('assistant')) {
+    toast('AI Assistant is disabled in Settings → Workspace Modules.');
+    return;
+  }
+  if (typeof openAiDrawer === 'function') openAiDrawer();
+  else if (typeof toggleAiDrawer === 'function' && !aiDrawerOpen) toggleAiDrawer();
+  setTimeout(() => {
+    const inp = document.getElementById('aiPromptInput');
+    if (inp) {
+      inp.value = `Explain how to use "${entry.title}" with steps and an example.`;
+      inp.focus();
+    }
+  }, 60);
+}
+
+function exportHelpManualMarkdown() {
+  const data = getHelpManualData();
+  const catMap = Object.fromEntries((data.CATEGORIES || []).map((c) => [c.id, c.label]));
+  const lines = [
+    '# HubSpot Client Commands Center — User Manual & Help Guide',
+    '',
+    `Generated: ${todayStr()}`,
+    `Total Guides: ${(data.ENTRIES || []).length}`,
+    '',
+    '> Note: This manual is built into the app and accessible to the AI Assistant by default.',
+    '',
+  ];
+  (data.ENTRIES || []).forEach((e, idx) => {
+    lines.push(`## ${idx + 1}. ${e.title}`);
+    lines.push(`Category: ${catMap[e.category] || e.category}${e.shortcut ? ` | Shortcut: ${e.shortcut}` : ''}`);
+    lines.push('');
+    lines.push(e.summary);
+    lines.push('');
+    lines.push(`- **Why:** ${e.why}`);
+    lines.push(`- **Where:** ${e.where}`);
+    lines.push('- **How:**');
+    (e.how || []).forEach((s, i) => lines.push(`  ${i + 1}. ${s}`));
+    lines.push(`- **Example:** ${e.example}`);
+    if (e.safety) lines.push(`- **Safety:** ${e.safety}`);
+    lines.push('');
+  });
+  downloadTextFile('hubspot-command-center-user-manual.md', lines.join('\n'));
+  toast('Downloaded User Manual (.md)');
+}
+
+function buildHelpLiveContextHtml(query) {
+  const qRaw = String(query || '').trim();
+  if (!qRaw || !STORE) return '';
+  const low = qRaw.toLowerCase();
+  const intent = typeof parseSearchIntent === 'function' ? parseSearchIntent(qRaw) : { keywords: [], clientFilter: '', urgent: false, blocked: false, overdue: false };
+  const terms = getHelpManualData().tokenize(qRaw);
+  const wantsStatus = /\b(status|client|clients|health|progress|sync|portal|overview)\b/.test(low);
+  const clients = Array.isArray(STORE.clients) ? STORE.clients : [];
+  const allTasks = Array.isArray(STORE.tasks) ? STORE.tasks : [];
+  const allDocs = Array.isArray(STORE.clientDocs) ? STORE.clientDocs : [];
+  const allEmails = Array.isArray(STORE.emailSummaries) ? STORE.emailSummaries : [];
+
+  // 1. Live client status cards
+  const matchedClients = [];
+  const seenSlugs = new Set();
+  const candidateClients = [...clients];
+  clientNames().forEach((s) => {
+    if (!clients.some((c) => c.slug === s)) candidateClients.push({ slug: s });
+  });
+  candidateClients.forEach((c) => {
+    if (!c.slug || seenSlugs.has(c.slug)) return;
+    seenSlugs.add(c.slug);
+    const hay = `${c.slug} ${c.phase || ''} ${c.status || ''} ${c.hsPortalId || ''} ${c.notes || ''} ${c.gitSyncStatus || ''} ${c.hsAuthStatus || ''}`.toLowerCase();
+    const hitByText = terms.some((t) => hay.includes(t));
+    if (wantsStatus || hitByText || (intent.clientFilter && intent.clientFilter.toLowerCase() === c.slug.toLowerCase())) {
+      const cTasks = allTasks.filter((t) => t.client === c.slug);
+      const open = cTasks.filter((t) => t.status !== 'done');
+      const urgent = open.filter((t) => String(t.priority || '').toLowerCase() === 'urgent').length;
+      const blocked = open.filter((t) => t.status === 'blocked').length;
+      const overdue = open.filter((t) => typeof isTaskOverdue === 'function' && isTaskOverdue(t)).length;
+      const done = cTasks.filter((t) => t.status === 'done').length;
+      matchedClients.push({ c, openCount: open.length, doneCount: done, urgent, blocked, overdue });
+    }
+  });
+
+  // 2. Live matching tasks
+  const matchedTasks = allTasks.filter((t) => {
+    if (intent.urgent && String(t.priority || '').toLowerCase() !== 'urgent') return false;
+    if (intent.blocked && t.status !== 'blocked') return false;
+    if (intent.overdue && !(typeof isTaskOverdue === 'function' && isTaskOverdue(t))) return false;
+    if (intent.clientFilter && String(t.client || '').toLowerCase() !== intent.clientFilter.toLowerCase()) return false;
+    const hay = `${t.title || ''} ${t.client || ''} ${t.status || ''} ${t.priority || ''} ${t.blocker || ''} ${t.notes || ''}`.toLowerCase();
+    if (intent.urgent || intent.blocked || intent.overdue) return true;
+    return terms.length > 0 && terms.every((tk) => hay.includes(tk));
+  }).slice(0, 6);
+
+  // 3. Live matching docs & emails
+  const matchedDocs = allDocs.filter((d) => {
+    const body = typeof stripHtmlPlain === 'function' ? stripHtmlPlain(d.contentHtml || '') : '';
+    const hay = `${d.title || ''} ${d.clientSlug || ''} ${body}`.toLowerCase();
+    return terms.length > 0 && terms.some((tk) => hay.includes(tk));
+  }).slice(0, 4);
+
+  const matchedEmails = allEmails.filter((m) => {
+    const hay = `${m.subject || ''} ${m.clientSlug || ''} ${m.summary || ''} ${m.fromName || ''}`.toLowerCase();
+    return terms.length > 0 && terms.some((tk) => hay.includes(tk));
+  }).slice(0, 4);
+
+  if (!matchedClients.length && !matchedTasks.length && !matchedDocs.length && !matchedEmails.length) {
+    return '';
+  }
+
+  const clientCardsHtml = matchedClients.slice(0, 6).map(({ c, openCount, doneCount, urgent, blocked, overdue }) => {
+    const hsOk = c.hsAuthStatus === 'connected' || c.hsAuthStatus === 'ok';
+    const ghState = c.gitEnabled ? (c.gitSyncStatus === 'synced' || c.gitSyncStatus === 'clean' ? 'green' : (c.gitSyncStatus === 'error' ? 'red' : 'orange')) : 'muted';
+    return `<button type="button" class="help-live-client" onclick="setActiveClient('${esc(c.slug)}');setView('overview')">
+      <div class="help-live-client-top">
+        <b>${esc(c.slug)}</b>
+        <span class="help-live-badges">
+          <span class="conn-pill is-${hsOk ? 'green' : 'orange'}">HS</span>
+          ${c.gitEnabled ? `<span class="conn-pill is-${ghState}">GH</span>` : ''}
+        </span>
+      </div>
+      <div class="help-live-client-meta tabular-nums">
+        <span>${openCount} open</span>
+        <span aria-hidden="true">·</span>
+        <span>${doneCount} done</span>
+        ${urgent ? `<span aria-hidden="true">·</span><span class="is-danger">${urgent} urgent</span>` : ''}
+        ${blocked ? `<span aria-hidden="true">·</span><span class="is-warn">${blocked} blocked</span>` : ''}
+        ${overdue ? `<span aria-hidden="true">·</span><span class="is-danger">${overdue} overdue</span>` : ''}
+      </div>
+    </button>`;
+  }).join('');
+
+  const taskRowsHtml = matchedTasks.map((t) => `<button type="button" class="help-live-item" onclick="openDetail('${esc(t.id)}')">
+    <span class="help-live-item-title">${esc(t.title)}</span>
+    <span class="help-live-item-meta">${esc(t.client)} · ${esc(statusLabel(t.status))}${t.priority === 'urgent' ? ' · Urgent' : ''}</span>
+  </button>`).join('');
+
+  const docRowsHtml = matchedDocs.map((d) => `<button type="button" class="help-live-item" onclick="openClientDocById('${esc(d.id)}','${esc(d.clientSlug || 'general')}')">
+    <span class="help-live-item-title">${esc(d.title || 'Untitled Document')}</span>
+    <span class="help-live-item-meta">Doc · ${esc(d.clientSlug || 'general')}</span>
+  </button>`).join('');
+
+  const emailRowsHtml = matchedEmails.map((m) => `<button type="button" class="help-live-item" onclick="openEmailFromNotif('${esc(m.messageId)}')">
+    <span class="help-live-item-title">${esc(m.subject || '(No subject)')}</span>
+    <span class="help-live-item-meta">Email · ${esc(m.clientSlug || 'unassigned')}</span>
+  </button>`).join('');
+
+  return `<section class="panel-box help-live-box" aria-label="Live Workspace Context Matches">
+    <div class="help-live-head">
+      <div>
+        <h3>Live Workspace Matches</h3>
+        <div class="ov-meta-text">Real-time status, tasks, docs, and emails matching "${esc(qRaw)}"</div>
+      </div>
+      <button type="button" class="dv-btn" onclick="openCmdPalette();applyCmdPaletteSuggestion('${esc(qRaw.replace(/'/g, ''))}')">Open Full Search</button>
+    </div>
+    ${clientCardsHtml ? `<div class="help-subhead">Clients &amp; Live Status (${matchedClients.length})</div><div class="help-live-client-grid">${clientCardsHtml}</div>` : ''}
+    ${taskRowsHtml ? `<div class="help-subhead">Matching Tasks (${matchedTasks.length})</div><div class="help-live-list">${taskRowsHtml}</div>` : ''}
+    ${(docRowsHtml || emailRowsHtml) ? `<div class="help-subhead">Related Docs &amp; Emails</div><div class="help-live-list">${docRowsHtml}${emailRowsHtml}</div>` : ''}
+  </section>`;
+}
+
+function renderHelpGuideResults() {
+  const host = document.getElementById('helpResultsHost');
+  const countEl = document.getElementById('helpResultCount');
+  const clearBtn = document.getElementById('helpClearBtn');
+  if (!host) return;
+  const data = getHelpManualData();
+  const q = helpGuideState.query.trim();
+  const terms = data.tokenize(q);
+  if (clearBtn) clearBtn.hidden = !q;
+
+  const liveHtml = buildHelpLiveContextHtml(q);
+  const results = data.search(q, { category: helpGuideState.category });
+  const catMap = Object.fromEntries((data.CATEGORIES || []).map((c) => [c.id, c.label]));
+
+  if (countEl) {
+    countEl.textContent = `${results.length} of ${(data.ENTRIES || []).length} guide${results.length === 1 ? '' : 's'}`;
+  }
+
+  const hi = (txt) => (typeof highlightMatchesHtml === 'function' ? highlightMatchesHtml(String(txt || ''), terms) : esc(String(txt || '')));
+
+  if (!results.length) {
+    host.innerHTML = `${liveHtml}<div class="panel-box help-empty">
+      <div class="help-empty-title">No manual entries matched "${esc(q)}"</div>
+      <div class="ov-meta-text">Try a broader keyword like <b>client status</b>, <b>git</b>, <b>cms</b>, <b>email</b>, or <b>backup</b>, or ask the AI Assistant.</div>
+      <div class="d-flex gap-2 justify-content-center flex-wrap mt-3">
+        <button type="button" class="dv-btn" onclick="clearHelpSearch()">Show All Guides</button>
+        <button type="button" class="dv-btn primary" onclick="if(typeof openAiDrawer==='function')openAiDrawer()">Ask AI Assistant</button>
+      </div>
+    </div>`;
+    return;
+  }
+
+  const cardsHtml = results.map(({ entry: e }) => {
+    const isCollapsed = helpGuideState.compact && !helpGuideState.expandedIds.has(e.id);
+    const metaParts = [catMap[e.category] || e.category];
+    if (e.shortcut) metaParts.push(`Shortcut: ${e.shortcut}`);
+    return `<article class="help-card ${isCollapsed ? 'is-compact' : ''}" id="help-entry-${esc(e.id)}">
+      <header class="help-card-head">
+        <div class="help-card-title-wrap">
+          <div class="help-card-meta">${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span aria-hidden="true">·</span>')}</div>
+          <h4 class="help-card-title">${hi(e.title)}</h4>
+        </div>
+        <div class="help-card-actions">
+          ${helpGuideState.compact ? `<button type="button" class="dv-btn" onclick="toggleHelpEntryCard('${esc(e.id)}')">${isCollapsed ? 'Details' : 'Hide'}</button>` : ''}
+          <button type="button" class="dv-btn" onclick="askAiAboutHelpEntry('${esc(e.id)}')" title="Ask AI Assistant about this topic">Ask AI</button>
+          <button type="button" class="dv-btn primary" onclick="runHelpEntryAction('${esc(e.id)}')">Open</button>
+        </div>
+      </header>
+      <p class="help-card-summary">${hi(e.summary)}</p>
+      ${isCollapsed ? '' : `
+      <div class="help-detail-grid">
+        <div class="help-detail-block">
+          <div class="help-detail-label">Why</div>
+          <div class="help-detail-text">${hi(e.why)}</div>
+        </div>
+        <div class="help-detail-block">
+          <div class="help-detail-label">Where</div>
+          <div class="help-detail-text">${hi(e.where)}</div>
+        </div>
+      </div>
+      <div class="help-detail-block help-how-block">
+        <div class="help-detail-label">How to do it</div>
+        <ol class="help-steps-list">${(e.how || []).map((st) => `<li>${hi(st)}</li>`).join('')}</ol>
+      </div>
+      <div class="help-example-row">
+        <span class="help-detail-label">Example</span>
+        <span class="help-example-text">${hi(e.example)}</span>
+      </div>
+      ${e.safety ? `<div class="help-safety-row"><span class="help-safety-label">Safety</span><span>${hi(e.safety)}</span></div>` : ''}`}
+    </article>`;
+  }).join('');
+
+  host.innerHTML = `${liveHtml}<div class="help-cards-grid">${cardsHtml}</div>`;
+}
+
+function renderHelpGuideView() {
+  const wrap = document.getElementById('helpWrap');
+  if (!wrap) return;
+  const data = getHelpManualData();
+
+  // Render outer shell only once so the search input keeps focus seamlessly while typing
+  if (!document.getElementById('helpSearchInput')) {
+    wrap.innerHTML = `<div class="dv-head help-top-head">
+      <div>
+        <div class="dv-title">User Manual &amp; Help Guide</div>
+        <div class="help-top-sub">Every action explained with Why, Where, How, and Examples · Built into the AI Assistant by default</div>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="dv-btn" id="helpCompactToggle" onclick="toggleHelpCompactMode()">${helpGuideState.compact ? 'Expand All' : 'Compact List'}</button>
+        <button type="button" class="dv-btn" onclick="exportHelpManualMarkdown()">Export Manual (.md)</button>
+        <button type="button" class="dv-btn primary" onclick="if(typeof openAiDrawer==='function')openAiDrawer()">Ask AI Assistant</button>
+      </div>
+    </div>
+
+    <div class="panel-box help-search-panel">
+      <div class="help-search-row">
+        <svg class="help-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input type="search" id="helpSearchInput" class="help-search-input" value="${esc(helpGuideState.query)}" placeholder="Search with context — e.g. &quot;client status&quot;, &quot;urgent tasks&quot;, &quot;github push&quot;, &quot;cms clone&quot;, &quot;app lock&quot;…" autocomplete="off" oninput="helpGuideState.query=this.value;renderHelpGuideResults()">
+        <button type="button" class="dv-btn" id="helpClearBtn" onclick="clearHelpSearch()" ${helpGuideState.query ? '' : 'hidden'}>Clear</button>
+      </div>
+      <div class="help-suggestions-row">
+        <span class="help-sugg-label">Try:</span>
+        ${(data.CONTEXT_SUGGESTIONS || []).map((s) => `<button type="button" class="help-sugg-btn" onclick="applyHelpSuggestion('${esc(s)}')">${esc(s)}</button>`).join('')}
+      </div>
+      <div class="help-cat-bar" id="helpCategoryBar" role="tablist" aria-label="Manual categories">
+        ${(data.CATEGORIES || []).map((c) => `<button type="button" class="help-cat-btn ${helpGuideState.category === c.id ? 'active' : ''}" data-cat="${esc(c.id)}" role="tab" onclick="setHelpCategory('${esc(c.id)}')">${esc(c.label)}</button>`).join('')}
+        <span class="help-result-count tabular-nums" id="helpResultCount"></span>
+      </div>
+    </div>
+
+    <div id="helpResultsHost"></div>`;
+  } else {
+    const inp = document.getElementById('helpSearchInput');
+    if (inp && document.activeElement !== inp && inp.value !== helpGuideState.query) {
+      inp.value = helpGuideState.query;
+    }
+    document.querySelectorAll('#helpCategoryBar .help-cat-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cat === helpGuideState.category);
+    });
+  }
+
+  renderHelpGuideResults();
 }
 
 // Ensure theme preset, Lite Mode, filters drawer, quick commands bar, and module state sync immediately on load
