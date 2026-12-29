@@ -34,6 +34,7 @@ const STATUS_LABEL = {
 };
 const VIEW_TITLES = {
   overview: 'Daily Overview',
+  cockpit: 'Client Cockpit',
   board: 'Task Board',
   list: 'Task List',
   calendar: 'Calendar',
@@ -1612,7 +1613,11 @@ function allColsOrdered() {
 function allVisibleCols() {
   return allColsOrdered().filter((c) => !HIDDEN_COLS.has(c.key));
 }
-function removeBoardColumn(key) {
+function removeBoardColumn(key, ev) {
+  if (ev) {
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+  }
   const col = [...COLS, ...CUSTOM_COLS].find((c) => c.key === key);
   if (!col) return;
   if (allVisibleCols().length <= 1) {
@@ -1625,13 +1630,44 @@ function removeBoardColumn(key) {
   }
   HIDDEN_COLS.add(key);
   persistHiddenCols();
-  pushUndo(`Hide column "${col.label}"`, () => {
+  logActivity('column', `Removed column "${col.label}" from board`);
+  pushUndo(`Remove column "${col.label}"`, () => {
     HIDDEN_COLS.delete(key);
     persistHiddenCols();
-    renderAll();
+    renderAllUI();
   });
-  renderAll();
-  toast(`Removed "${col.label}" from board (restore anytime)`, { undo: true });
+  renderAllUI();
+  toast(`Removed "${col.label}" column (restore anytime)`, { undo: true });
+}
+function toggleColVisibilityFromModal(key) {
+  if (HIDDEN_COLS.has(key)) {
+    HIDDEN_COLS.delete(key);
+    persistHiddenCols();
+    syncRenameModalVisBtns();
+    renderAllUI();
+    const col = COLS.find((c) => c.key === key);
+    if (col) toast(`Restored "${col.label}" column`);
+    return;
+  }
+  if (allVisibleCols().length <= 1) {
+    toast('Keep at least one visible column on the board');
+    return;
+  }
+  HIDDEN_COLS.add(key);
+  persistHiddenCols();
+  syncRenameModalVisBtns();
+  renderAllUI();
+  const col = COLS.find((c) => c.key === key);
+  if (col) toast(`Removed "${col.label}" column (restore anytime)`);
+}
+function syncRenameModalVisBtns() {
+  COLS.forEach((c) => {
+    const btn = document.getElementById(`rv-${c.key}`);
+    if (!btn) return;
+    const isHidden = HIDDEN_COLS.has(c.key);
+    btn.textContent = isHidden ? 'Restore' : 'Remove';
+    btn.classList.toggle('is-hidden', isHidden);
+  });
 }
 function restoreAllColumns() {
   const prevHidden = [...HIDDEN_COLS];
@@ -1696,6 +1732,7 @@ function openRenameModal() {
     document.getElementById(`rn-${c.key}`).value = c.label;
     document.getElementById(`rc-${c.key}`).value = colColorHex(c);
   });
+  syncRenameModalVisBtns();
   showModal('renameOverlay');
 }
 function saveAllColNames() {
@@ -3152,7 +3189,7 @@ function renderClientsNav() {
         return;
       }
       setActiveClient(b.dataset.client);
-      if (!['overview', 'cli', 'cms-bulk', 'board', 'list', 'calendar', 'gantt', 'table', 'activity', 'docs', 'tools'].includes(currentView)) setView('board');
+      if (!['overview', 'cockpit', 'cli', 'cms-bulk', 'board', 'list', 'calendar', 'gantt', 'table', 'activity', 'docs', 'tools'].includes(currentView)) setView('cockpit');
     };
   });
 }
@@ -3334,6 +3371,7 @@ function renderAll() {
   updateAiAuditBadge();
   updateFiltersToggleBadge();
   if (currentView === 'overview') renderOverview();
+  else if (currentView === 'cockpit') renderClientCockpit();
   else if (currentView === 'board') renderBoard();
   else if (currentView === 'list') renderList();
   else if (currentView === 'calendar') renderCalendar();
@@ -4814,15 +4852,15 @@ function renderBoard() {
     return `<div class="column" id="col-${esc(c.key)}" ondragover="onColDragOver(event,'${esc(c.key)}')" ondragleave="onColDragLeave(event,'${esc(c.key)}')" ondrop="onColDrop(event,'${esc(c.key)}')">
       <div class="col-head" style="background:${colColor(c)}" draggable="true" ondragstart="onColDragStart(event,'${esc(c.key)}')" ondragend="onColDragEnd()">
         <span class="col-drag-grip" title="Drag to reorder column">⋮⋮</span>
-        ${!isCustom ? `<label class="col-color-pick" title="Change column color"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 22l1-4L13 8l3 3L6 21l-4 1z"/><path d="M16 2l6 6-3 3-6-6z"/></svg><input type="color" value="${colColorHex(c)}" onchange="setColColor('${c.key}',this.value)"></label>` : ''}
+        ${!isCustom ? `<label class="col-color-pick" draggable="false" onmousedown="event.stopPropagation()" onpointerdown="event.stopPropagation()" title="Change column color"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 22l1-4L13 8l3 3L6 21l-4 1z"/><path d="M16 2l6 6-3 3-6-6z"/></svg><input type="color" value="${colColorHex(c)}" onchange="setColColor('${c.key}',this.value)"></label>` : ''}
         <span class="col-name" data-key="${esc(c.key)}" ondblclick="inlineRename('${c.key}')">${esc(c.label)}</span>${scope}
-        ${!isCustom ? `<button class="col-edit" onclick="inlineRename('${c.key}')" title="Rename column">✎</button>` : ''}
-        <button class="col-edit col-remove-btn" onclick="removeBoardColumn('${esc(c.key)}')" title="${isCustom ? 'Delete custom column' : 'Remove column from board (restore anytime)'}" aria-label="Remove ${esc(c.label)} column">×</button>
+        ${!isCustom ? `<button type="button" class="col-edit" draggable="false" onmousedown="event.stopPropagation()" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();inlineRename('${c.key}')" title="Rename column" aria-label="Rename ${esc(c.label)} column">✎</button>` : ''}
+        <button type="button" class="col-edit col-remove-btn" draggable="false" onmousedown="event.stopPropagation()" onpointerdown="event.stopPropagation()" onclick="removeBoardColumn('${esc(c.key)}',event)" title="${isCustom ? 'Delete custom column' : 'Remove column from board (restore anytime)'}" aria-label="Remove ${esc(c.label)} column">×</button>
         <span class="col-count">${items.length}</span>
-        <button class="col-add" onclick="quickAdd('${esc(c.statuses[0])}')" title="Add task to ${esc(c.label)}">+</button>
+        <button type="button" class="col-add" draggable="false" onmousedown="event.stopPropagation()" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();quickAdd('${esc(c.statuses[0])}')" title="Add task to ${esc(c.label)}" aria-label="Add task to ${esc(c.label)}">+</button>
       </div>
       <div class="col-body" id="col-body-${esc(c.key)}" data-col="${esc(c.key)}" role="list">${items.length ? items.map(cardHtml).join('') : '<div class="empty-col">No tasks</div>'}</div>
-      <div style="padding:0 9px 9px"><button class="add-card" onclick="quickAdd('${esc(c.statuses[0])}')">+ Add card</button></div>
+      <div class="col-footer-add"><button type="button" class="add-card" onclick="quickAdd('${esc(c.statuses[0])}')">+ Add card</button></div>
     </div>`;
   }).join('');
   const restoreTile = hiddenCount > 0 ? `<button type="button" class="restore-cols-card" onclick="restoreAllColumns()">+ Restore ${hiddenCount} hidden column${hiddenCount > 1 ? 's' : ''}</button>` : '';
@@ -5470,7 +5508,13 @@ function renderEmailRowHtml(m) {
     <div class="email-summary">${esc(m.summary || m.snippet || 'No summary yet.')}</div>
     ${(expanded || actions.length <= 2) && actions.length ? `<ul class="email-actions-list">${actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>` : ''}
     <div class="email-row-foot">
-      <button class="dv-btn" onclick="createTaskFromEmail('${esc(m.messageId)}')">Create Task</button>
+      ${(() => {
+        const linked = (STORE.tasks || []).find((tk) => tk.sourceEmailId === m.messageId);
+        return linked
+          ? `<button class="dv-btn" type="button" onclick="openDetail('${esc(linked.id)}')" title="Open task created from this email">Task Linked ✓</button>`
+          : `<button class="dv-btn primary" type="button" onclick="quickCreateTaskFromEmail('${esc(m.messageId)}')" title="Instantly create a task with subtasks from this email (Undo available)">1-Click → Task</button>`;
+      })()}
+      <button class="dv-btn" onclick="createTaskFromEmail('${esc(m.messageId)}')">Edit &amp; Add Task</button>
       <button class="dv-btn" onclick="openRuleModalForEmail('${esc(m.fromEmail)}')">${m.clientSlug === 'unassigned' ? 'Assign Client Rule' : 'Change Client'}</button>
       <a class="dv-btn" href="${esc(safeHref(m.gmailUrl))}" target="_blank" rel="noopener noreferrer">Open in Gmail</a>
       <button class="dv-btn danger" type="button" onclick="removeEmailFromDashboard('${esc(m.messageId)}')" title="Hold 3s to remove from dashboard (your Gmail inbox stays untouched)">Remove Email</button>
@@ -9324,9 +9368,12 @@ function setView(v) {
   document.getElementById('settingsWrap').style.display = v === 'settings' ? 'block' : 'none';
   const helpWrapEl = document.getElementById('helpWrap');
   if (helpWrapEl) helpWrapEl.style.display = v === 'help' ? 'block' : 'none';
+  const cockpitWrapEl = document.getElementById('cockpitWrap');
+  if (cockpitWrapEl) cockpitWrapEl.style.display = v === 'cockpit' ? 'block' : 'none';
   document.getElementById('taskToolbar').style.display = isBoardMode ? 'flex' : 'none';
   document.getElementById('boardViewTabs').style.display = showTopViewTabs ? 'flex' : 'none';
   document.getElementById('checkPanel').style.display = isBoardMode || v === 'daily' ? 'block' : 'none';
+  if (typeof autoExpandSideGroupForView === 'function') autoExpandSideGroupForView(v);
   renderBriefingStrip();
   updateTitle();
   applyTopAreaCollapseUI();
@@ -9339,7 +9386,7 @@ function setView(v) {
     syncCalendarEvents(false);
   }
   const wrapMap = {
-    overview: 'overviewWrap', board: 'boardWrap', list: 'listWrap', calendar: 'calWrap',
+    overview: 'overviewWrap', cockpit: 'cockpitWrap', board: 'boardWrap', list: 'listWrap', calendar: 'calWrap',
     gantt: 'ganttWrap', table: 'tableWrap', cli: 'cliWrap', 'cms-bulk': 'cmsBulkWrap', activity: 'activityWrap',
     updates: 'updatesWrap', 'ai-audit': 'aiAuditWrap', docs: 'docsWrap', tools: 'toolsWrap', flowchart: 'flowchartWrap', support: 'supportWrap', vault: 'vaultWrap', settings: 'settingsWrap', help: 'helpWrap',
   };
@@ -9815,7 +9862,7 @@ function buildCmdPaletteItems(qRaw) {
   // --- Empty query: quick jump overview + smart search hints ---
   if (!hasQuery) {
     [
-      ['overview', 'Daily Overview'], ['board', 'Task Board'], ['list', 'Task List'],
+      ['overview', 'Daily Overview'], ['cockpit', 'Client Cockpit'], ['board', 'Task Board'], ['list', 'Task List'],
       ['calendar', 'Calendar'], ['gantt', 'Gantt'], ['table', 'Table'],
       ['docs', 'Docs & Assets'], ['activity', 'Email Activity'], ['ai-audit', 'AI Audit Log'],
       ['tools', 'Tools & Commands'], ['flowchart', 'System Waterfall'], ['cli', 'HubSpot CLI'],
@@ -10174,7 +10221,7 @@ function buildCmdPaletteItems(qRaw) {
 
   // --- 10. Views & Actions ---
   [
-    ['overview', 'Daily Overview'], ['board', 'Task Board'], ['list', 'Task List'],
+    ['overview', 'Daily Overview'], ['cockpit', 'Client Cockpit'], ['board', 'Task Board'], ['list', 'Task List'],
     ['calendar', 'Calendar'], ['gantt', 'Gantt'], ['table', 'Table'],
     ['cli', 'HubSpot CLI'], ['activity', 'Email Activity'], ['ai-audit', 'AI Audit Log'],
     ['updates', 'Updates & Reports'], ['docs', 'Docs & Assets'], ['tools', 'Tools & Commands'],
@@ -10989,6 +11036,11 @@ function renderDocsView() {
   const docCount = STORE.clientDocs.filter((d) => activeClient === 'all' || d.clientSlug === activeClient).length;
   const assetCount = STORE.clientAssets.filter((a) => activeClient === 'all' || a.clientSlug === activeClient).length;
 
+  const dbBadgeCls = docsDbState.status === 'ok' ? 'is-ok' : (docsDbState.status === 'error' ? 'is-error' : 'is-warn');
+  const dbBadgeLbl = docsDbState.status === 'ok'
+    ? (docsDbState.encryptedAtRest ? 'SQLite Encrypted' : 'SQLite Protected')
+    : (docsDbState.status === 'error' ? 'SQLite Alert' : 'SQLite Syncing…');
+
   wrap.innerHTML = `<div class="docs-top-bar">
     <div class="docs-head-left">
       <div class="dv-title">Documents &amp; Client Assets</div>
@@ -10996,6 +11048,7 @@ function renderDocsView() {
         <button type="button" class="seg-btn ${docsTab === 'editor' ? 'active' : ''}" onclick="setDocsTab('editor')">Document Editor (${docCount})</button>
         <button type="button" class="seg-btn ${docsTab === 'assets' ? 'active' : ''}" onclick="setDocsTab('assets')">Client Assets (${assetCount})</button>
       </div>
+      ${docsTab === 'editor' ? `<button type="button" class="doc-db-pill ${dbBadgeCls}" onclick="verifyDocsSqliteIntegrity()" title="SQLite WAL storage with SHA-256 tamper protection, server sanitization & revisions. Click to verify integrity.">${esc(dbBadgeLbl)}</button>` : ''}
     </div>
     <div class="docs-head-right">
       <select class="tool-btn" onchange="setActiveClient(this.value)" aria-label="Filter by client">
@@ -11012,6 +11065,9 @@ function renderDocsView() {
   ${docsTab === 'editor' ? buildDocEditorHtml(clients) : buildAssetsManagerHtml(clients)}`;
 
   if (docsTab === 'editor') {
+    if (!docsDbState.initialSynced && !docsDbState.syncing) {
+      setTimeout(() => syncClientDocsWithSqlite(), 20);
+    }
     const ed = document.getElementById('docRichEditor');
     if (ed) updateDocWordCount();
   }
@@ -11090,6 +11146,7 @@ function buildDocEditorHtml(clients) {
         <div class="doc-footer">
           <span class="mono doc-word-count" id="docWordCount">0 words</span>
           <div class="doc-action-btns">
+            <button type="button" class="dv-btn" onclick="openDocRevisionsModal('${esc(cur.id)}')" title="View and restore prior SQLite snapshots">Revisions</button>
             <button type="button" class="dv-btn" onclick="duplicateClientDoc('${esc(cur.id)}')">Duplicate</button>
             <button type="button" class="dv-btn" onclick="exportClientDocMd('${esc(cur.id)}')">Export .md</button>
             <button type="button" class="dv-btn danger" onclick="archiveOrTrashClientDoc('${esc(cur.id)}')">Archive / Trash</button>
@@ -11188,10 +11245,12 @@ function createNewClientDoc(category = 'doc') {
   docDirty = false;
   docsTab = 'editor';
   persistLocal({ triggerAutoSync: false });
+  pushDocToSqlite(doc);
   pushUndo(`Create "${doc.title}"`, () => {
     STORE.clientDocs = STORE.clientDocs.filter((x) => x.id !== doc.id);
     if (activeDocId === doc.id) activeDocId = null;
     persistLocal({ triggerAutoSync: false });
+    softDeleteDocInSqlite(doc.id);
     renderAllUI();
   });
   renderAllUI();
@@ -11221,11 +11280,13 @@ function saveCurrentClientDoc(opts = {}) {
   doc.updatedAt = new Date().toISOString();
   docDirty = false;
   persistLocal({ triggerAutoSync: false });
+  pushDocToSqlite(doc, 'Saved in editor');
   if (!opts.silent) {
     pushUndo(`Save "${doc.title}"`, () => {
       const i = STORE.clientDocs.findIndex((x) => x.id === prevSnap.id);
       if (i >= 0) STORE.clientDocs[i] = prevSnap;
       persistLocal({ triggerAutoSync: false });
+      pushDocToSqlite(prevSnap, 'Undo save');
       renderAllUI();
     });
     renderBadges();
@@ -11241,6 +11302,7 @@ function togglePinDoc(id) {
   if (!doc) return;
   doc.pinned = !doc.pinned;
   persistLocal({ triggerAutoSync: false });
+  pushDocToSqlite(doc, doc.pinned ? 'Pinned' : 'Unpinned');
   renderDocsView();
 }
 
@@ -11256,6 +11318,7 @@ function duplicateClientDoc(id) {
   STORE.clientDocs.unshift(copy);
   activeDocId = copy.id;
   persistLocal({ triggerAutoSync: false });
+  pushDocToSqlite(copy, 'Duplicated');
   renderAllUI();
   toast('Document duplicated');
 }
@@ -11336,6 +11399,7 @@ function openReportInDocEditor() {
   docsTab = 'editor';
   if (reportClient !== 'all') activeClient = reportClient;
   persistLocal({ triggerAutoSync: false });
+  pushDocToSqlite(doc, 'From status report');
   setView('docs');
   toast('Status report opened in Document Editor');
 }
@@ -11356,11 +11420,13 @@ function archiveOrTrashClientDoc(id) {
     STORE.clientDocs = STORE.clientDocs.filter((x) => x.id !== id);
     if (activeDocId === id) activeDocId = null;
     persistLocal({ triggerAutoSync: false });
+    softDeleteDocInSqlite(id);
     pushUndo(`${bucket === 'archive' ? 'Archive' : 'Trash'} "${snap.title}"`, () => {
       removeVaultEntrySilent(bucket, entryId);
       STORE.clientDocs.unshift(snap);
       activeDocId = snap.id;
       persistLocal({ triggerAutoSync: false });
+      restoreDocInSqlite(snap.id);
       renderAllUI();
     });
     renderAllUI();
@@ -12066,6 +12132,7 @@ function findSecretInFields(fieldsObj) {
 function assertNoSecrets(fieldsObj, contextLabel = 'item', opts = {}) {
   const hit = findSecretInFields(fieldsObj);
   if (!hit) return true;
+  if (typeof fcRecordSecretHit === 'function') fcRecordSecretHit(contextLabel, hit.label);
   const msg = `Save refused by Secret Guard: ${hit.label} detected in ${hit.fieldName}. Store tokens in your password manager or Settings > Secrets, never inside the ${contextLabel}.`;
   if (opts.alertElId) {
     const box = document.getElementById(opts.alertElId);
@@ -14075,6 +14142,7 @@ let fcSearch = '';
 let fcZoom = 1;
 let fcShowSpiderweb = true;
 let fcResizeObs = null;
+let fcIssuesExpanded = false;
 
 function ensureFlowNodesArray() {
   if (!STORE) return;
@@ -14085,6 +14153,343 @@ function getAllFlowNodes() {
   ensureFlowNodesArray();
   const custom = (STORE?.customFlowNodes || []).map((n) => ({ ...n, isCustom: true }));
   return [...SYSTEM_FLOW_BASE_NODES, ...SYSTEM_FLOW_DYNAMIC_NODES, ...custom];
+}
+
+// Live App Analyzer state (strictly read-only diagnostics, zero secrets)
+const fcRuntimeErrors = [];
+let fcSecretHitCount = 0;
+let fcLastSecretHitLabel = '';
+let fcHealthScanning = false;
+let fcHealthReport = {
+  checkedAt: null,
+  serverReachable: null,
+  serverData: null,
+  assetStatus: {}, // path -> http status or 0
+  brokenFlowLinks: [],
+  brokenAppUrls: [],
+  nodeStatus: {}, // nodeId -> { state: 'ok'|'warn'|'error', label, summary, issues: string[] }
+  counts: { ok: 0, warn: 0, error: 0 },
+};
+
+function fcRecordRuntimeError(kind, message) {
+  const safeMsg = String(message || 'Unknown error').replace(/(pat-[a-z0-9-]+|AIza[0-9A-Za-z_-]+|gh[pousr]_[A-Za-z0-9]+|sk-[A-Za-z0-9_-]+)/gi, '[REDACTED]').slice(0, 180);
+  fcRuntimeErrors.unshift({ kind, message: safeMsg, at: new Date().toLocaleTimeString() });
+  if (fcRuntimeErrors.length > 25) fcRuntimeErrors.length = 25;
+}
+
+function fcRecordSecretHit(contextLabel, ruleLabel) {
+  fcSecretHitCount += 1;
+  fcLastSecretHitLabel = `${ruleLabel} (${contextLabel})`;
+}
+
+try {
+  if (!window.__hubFcErrorHooked) {
+    window.__hubFcErrorHooked = true;
+    window.addEventListener('error', (ev) => {
+      if (ev?.message) fcRecordRuntimeError('JS Error', ev.message);
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      const msg = ev?.reason?.message || String(ev?.reason || 'Unhandled promise rejection');
+      fcRecordRuntimeError('Promise', msg);
+    });
+  }
+} catch {}
+
+function getStatusVisual(state) {
+  if (state === 'error') return { state: 'error', label: 'Critical', color: '#ef4444', glow: 'rgba(239, 68, 68, 0.42)' };
+  if (state === 'warn') return { state: 'warn', label: 'Warning', color: '#f59e0b', glow: 'rgba(245, 158, 11, 0.38)' };
+  return { state: 'ok', label: 'Running', color: '#22c55e', glow: 'rgba(34, 197, 94, 0.36)' };
+}
+
+function getFlowNodeHealth(nodeId) {
+  const h = fcHealthReport.nodeStatus?.[nodeId];
+  if (h) return h;
+  return { state: 'ok', label: 'Pending', summary: 'Click Analyze Now to run live checks', issues: [] };
+}
+
+function fcCombineWorst(states) {
+  if (states.includes('error')) return 'error';
+  if (states.includes('warn')) return 'warn';
+  return 'ok';
+}
+
+function fcIsValidExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { empty: true, ok: false };
+  try {
+    const u = new URL(s);
+    if (!['http:', 'https:', 'mailto:'].includes(u.protocol) && !['vscode:', 'cursor:', 'slack:', 'figma:', 'notion:', 'obsidian:', 'linear:'].includes(u.protocol)) {
+      return { empty: false, ok: false, reason: `Unsupported protocol (${u.protocol})` };
+    }
+    return { empty: false, ok: true };
+  } catch {
+    return { empty: false, ok: false, reason: 'Malformed URL' };
+  }
+}
+
+async function runFlowchartHealthScan(opts = {}) {
+  if (fcHealthScanning) return;
+  fcHealthScanning = true;
+  if (currentView === 'flowchart') renderFlowchartView();
+
+  const probeAssets = opts.probeAssets !== false;
+  let serverReachable = false;
+  let serverData = null;
+  const assetStatus = {};
+
+  // 1) Live server health probe
+  try {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    const res = await fetch('/api/system/health', { cache: 'no-store', signal: ctrl?.signal });
+    if (t) clearTimeout(t);
+    if (res.ok) {
+      serverReachable = true;
+      serverData = await res.json();
+    } else {
+      serverReachable = false;
+      fcRecordRuntimeError('API', `/api/system/health returned HTTP ${res.status}`);
+    }
+  } catch {
+    serverReachable = false;
+    fcRecordRuntimeError('Network', 'Unable to reach /api/system/health');
+  }
+
+  // 2) Live core static asset & vendor probe (detects 404/broken files)
+  if (probeAssets) {
+    const targets = ['/app.css', '/app.js', '/help-manual.js', '/sw.js', '/vendor/bootstrap-grid.min.css', '/vendor/bootstrap-utilities.min.css', '/api/help-manual'];
+    await Promise.all(targets.map(async (p) => {
+      try {
+        const r = await fetch(p, { method: 'HEAD', cache: 'no-store' });
+        assetStatus[p] = r.status;
+      } catch {
+        assetStatus[p] = 0;
+      }
+    }));
+  }
+
+  // 3) Evaluate broken flowchart internal links, DOM views & app URLs
+  const allNodes = getAllFlowNodes();
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+  const knownViews = new Set([
+    'overview', 'cockpit', 'board', 'list', 'calendar', 'gantt', 'table',
+    'cli', 'cms-bulk', 'activity', 'updates', 'ai-audit', 'docs',
+    'tools', 'flowchart', 'support', 'vault', 'settings', 'help',
+  ]);
+  const brokenFlowLinks = [];
+  for (const n of allNodes) {
+    if (n.parent && !byId.has(n.parent)) {
+      brokenFlowLinks.push({ nodeId: n.id, detail: `Missing parent node "${n.parent}"` });
+    }
+    if (Array.isArray(n.links)) {
+      n.links.forEach((lk) => {
+        if (!byId.has(lk)) brokenFlowLinks.push({ nodeId: n.id, detail: `Broken flowchart link "${lk}"` });
+      });
+    }
+    if (n.jumpView && !knownViews.has(n.jumpView)) {
+      brokenFlowLinks.push({ nodeId: n.id, detail: `Unknown view target "${n.jumpView}"` });
+    }
+  }
+
+  const brokenAppUrls = [];
+  (STORE?.clients || []).forEach((c) => {
+    (c.quickActions || []).forEach((qa) => {
+      const check = fcIsValidExternalUrl(qa.url);
+      if (!check.empty && !check.ok) {
+        brokenAppUrls.push({ scope: 'client-link', client: c.slug, label: qa.label || qa.url, reason: check.reason });
+      }
+    });
+  });
+  (STORE?.tools || []).forEach((tl) => {
+    if (tl.url) {
+      const check = fcIsValidExternalUrl(tl.url);
+      if (!check.ok) {
+        brokenAppUrls.push({ scope: 'tool-link', label: tl.title || tl.name || tl.url, reason: check.reason });
+      }
+    }
+  });
+  (STORE?.clientAssets || []).forEach((a) => {
+    if (a.url) {
+      const check = fcIsValidExternalUrl(a.url);
+      if (!check.ok) {
+        brokenAppUrls.push({ scope: 'asset-link', client: a.clientSlug || '', label: a.name || a.url, reason: check.reason });
+      }
+    }
+  });
+
+  // 4) Check localStorage read/write health
+  let storageOk = true;
+  try {
+    localStorage.setItem('__hub_health_ping', '1');
+    localStorage.removeItem('__hub_health_ping');
+  } catch {
+    storageOk = false;
+  }
+
+  const hasToken = Boolean(window.HubServices?.getAccessToken?.());
+  const badAssets = Object.entries(assetStatus).filter(([, code]) => code !== 200).map(([p, code]) => `${p} (HTTP ${code || 'offline'})`);
+  const bsOk = Boolean(serverData?.bootstrap?.grid && serverData?.bootstrap?.utilities && (assetStatus['/vendor/bootstrap-grid.min.css'] ?? 200) === 200 && (assetStatus['/vendor/bootstrap-utilities.min.css'] ?? 200) === 200);
+  const manualOk = Boolean(globalThis.HELP_MANUAL_DATA?.ENTRIES?.length && serverData?.helpManual?.loaded !== false && (assetStatus['/help-manual.js'] ?? 200) === 200);
+  const geminiConfigured = Boolean(serverData?.gemini?.configured ?? (aiConfigured === true));
+  const clientsList = STORE?.clients || [];
+  let clientRed = 0;
+  let clientWarn = 0;
+  clientsList.forEach((c) => {
+    const hs = typeof getClientHsBadge === 'function' ? getClientHsBadge(c) : { state: 'off' };
+    const gh = typeof getClientGitBadge === 'function' ? getClientGitBadge(c) : { state: 'off' };
+    if (hs.state === 'error' || hs.state === 'red' || gh.state === 'error' || gh.state === 'red') clientRed++;
+    else if (hs.state === 'warn' || hs.state === 'orange' || gh.state === 'warn' || gh.state === 'orange') clientWarn++;
+  });
+  const secretGuardOk = typeof assertNoSecrets === 'function';
+  const lockEnabled = Boolean(serverData?.appLock?.passwordSet || appLockConfig?.enabled);
+  const lockRecoveryOk = Boolean(serverData?.appLock?.recoverySet);
+  const vaultItems = Array.isArray(STORE?.vault?.trash) ? STORE.vault.trash.length : 0;
+  const criticalTasks = (STORE?.tasks || []).filter((t) => t.status !== 'done' && (t.priority === 'urgent' || t.status === 'blocked')).length;
+
+  const nodeStatus = {};
+  const setStatus = (id, state, summary, issues = []) => {
+    const vis = getStatusVisual(state);
+    nodeStatus[id] = { state, label: vis.label, summary, issues };
+  };
+
+  // Tech & Principles
+  setStatus('tech-stack',
+    (!serverReachable || !bsOk || badAssets.length > 0) ? 'error' : 'ok',
+    !serverReachable ? 'Server offline / unreachable' : (!bsOk ? 'Bootstrap CSS missing' : (badAssets.length ? `${badAssets.length} broken asset(s)` : 'Server & Bootstrap 5.3.9 healthy')),
+    [...(!serverReachable ? ['Local API server did not respond'] : []), ...(!bsOk ? ['Bootstrap 5 grid/utilities CSS missing or 404'] : []), ...badAssets.map((a) => `Broken asset: ${a}`)]
+  );
+  setStatus('local-first', storageOk ? 'ok' : 'error', storageOk ? 'localStorage read/write OK' : 'localStorage blocked or full', storageOk ? [] : ['Browser refused localStorage write — changes may not save']);
+  setStatus('undo-loop', typeof pushUndo === 'function' ? 'ok' : 'error', typeof pushUndo === 'function' ? 'Undo stack active' : 'Undo handler missing', typeof pushUndo === 'function' ? [] : ['pushUndo function unavailable']);
+  setStatus('cta-guard', typeof showModal === 'function' ? 'ok' : 'error', typeof showModal === 'function' ? 'Modal & action guards active' : 'Modal guard missing', typeof showModal === 'function' ? [] : ['showModal unavailable']);
+  setStatus('help-engine', manualOk ? 'ok' : 'error', manualOk ? `${globalThis.HELP_MANUAL_DATA.ENTRIES.length} guides searchable` : 'Help Manual failed to load', manualOk ? [] : ['help-manual.js or /api/help-manual failed']);
+  setStatus('principles', fcCombineWorst(['tech-stack', 'local-first', 'undo-loop', 'cta-guard', 'help-engine'].map((k) => nodeStatus[k].state)), 'Core runtime & offline stack', []);
+
+  // Auth, Security & Guardrails
+  const fbPresent = Boolean(serverData?.firebaseConfig?.present);
+  setStatus('firebase-auth',
+    !fbPresent ? 'warn' : (hasToken ? 'ok' : 'warn'),
+    !fbPresent ? 'Firebase config not added (local mode)' : (hasToken ? 'Google OAuth connected' : 'Signed out — local-only mode'),
+    !fbPresent ? ['firebase-applet-config.json not found — running locally'] : (!hasToken ? ['Sign in with Google to enable live Gmail, Sheets & Calendar sync'] : [])
+  );
+  setStatus('secret-guard',
+    !secretGuardOk ? 'error' : (fcSecretHitCount > 0 ? 'warn' : 'ok'),
+    !secretGuardOk ? 'Secret Guard missing!' : (fcSecretHitCount > 0 ? `${fcSecretHitCount} blocked attempt(s) this session` : 'Scanning all forms & AI prompts'),
+    !secretGuardOk ? ['assertNoSecrets() missing'] : (fcSecretHitCount > 0 ? [`Latest block: ${fcLastSecretHitLabel}`] : [])
+  );
+  setStatus('workspace-lock',
+    (lockEnabled && !lockRecoveryOk) ? 'warn' : (lockEnabled ? 'ok' : 'warn'),
+    lockEnabled ? (lockRecoveryOk ? 'App Lock + Recovery Key set' : 'Lock ON, no Recovery Key') : 'App Lock currently disabled',
+    lockEnabled && !lockRecoveryOk ? ['Add APP_LOCK_RECOVERY_KEY so forgotten passwords can be recovered'] : (!lockEnabled ? ['Optional: enable App Lock in Settings & Rules'] : [])
+  );
+  setStatus('enc-backup', (window.crypto && window.crypto.subtle) ? 'ok' : 'warn', (window.crypto && window.crypto.subtle) ? 'Web Crypto AES-256 ready' : 'Web Crypto unavailable', (window.crypto && window.crypto.subtle) ? [] : ['Requires HTTPS or localhost for encrypted backups']);
+  setStatus('vault-safety', Array.isArray(STORE?.vault?.trash) ? 'ok' : 'warn', `${vaultItems} item(s) in Trash`, []);
+  setStatus('auth-security', fcCombineWorst(['firebase-auth', 'secret-guard', 'workspace-lock', 'enc-backup', 'vault-safety'].map((k) => nodeStatus[k].state)), 'Security & access boundaries', []);
+
+  // Core Features & Broken Link Checks
+  const clientIssues = [];
+  if (clientRed > 0) clientIssues.push(`${clientRed} client(s) in red sync/error state`);
+  if (clientWarn > 0) clientIssues.push(`${clientWarn} client(s) out of sync or unlinked`);
+  const clientLinkBroken = brokenAppUrls.filter((b) => b.scope === 'client-link');
+  clientLinkBroken.forEach((b) => clientIssues.push(`Broken client link (${b.client}): ${b.label} — ${b.reason}`));
+  setStatus('clients-rail',
+    (clientRed > 0 || clientLinkBroken.length > 0) ? 'error' : (clientWarn > 0 || !clientsList.length ? 'warn' : 'ok'),
+    clientLinkBroken.length ? `${clientLinkBroken.length} broken link(s)` : (clientRed ? `${clientRed} client error(s)` : `${clientsList.length} client(s) healthy`),
+    clientIssues
+  );
+  setStatus('tasks-board', document.getElementById('board') ? (criticalTasks > 0 ? 'warn' : 'ok') : 'error', !document.getElementById('board') ? 'Board container missing' : (criticalTasks > 0 ? `${criticalTasks} urgent/blocked task(s)` : `${(STORE?.tasks || []).length} tasks OK`), !document.getElementById('board') ? ['DOM #board missing'] : []);
+  setStatus('columns-custom', Array.isArray(COLS) && COLS.length ? 'ok' : 'error', `${allVisibleCols().length} visible / ${HIDDEN_COLS.size} hidden`, []);
+  setStatus('subtask-tree', typeof normalizeSubtask === 'function' ? 'ok' : 'error', 'Subtask waterfall ready', []);
+  setStatus('task-timer', STORE?.activeTimer ? 'ok' : 'ok', STORE?.activeTimer ? 'Timer running live' : 'Timer idle & ready', []);
+  const assetBroken = brokenAppUrls.filter((b) => b.scope === 'asset-link');
+  const docsDb = serverData?.clientDocsDb;
+  const docsDbOk = Boolean(docsDb?.ok);
+  const docsDbErr = docsDb && !docsDb.ok;
+  const docsIssues = [
+    ...assetBroken.map((b) => `Broken asset link (${b.client || 'all'}): ${b.label} — ${b.reason}`),
+    ...(docsDbErr ? ['SQLite integrity check reported an error'] : []),
+    ...(!docsDbOk && serverReachable ? ['SQLite client docs database unreachable'] : []),
+  ];
+  setStatus('docs-assets',
+    (assetBroken.length || docsDbErr || (serverReachable && !docsDbOk)) ? 'error' : (docsDb?.encryptedAtRest ? 'ok' : (docsDbOk ? 'ok' : 'warn')),
+    assetBroken.length
+      ? `${assetBroken.length} broken asset URL(s)`
+      : (docsDbOk
+          ? `SQLite ${docsDb.encryptedAtRest ? 'AES-256' : 'WAL'} OK · ${docsDb.activeDocs} doc(s)`
+          : `${(STORE?.clientDocs || []).length} docs · ${(STORE?.clientAssets || []).length} assets`),
+    docsIssues
+  );
+  const toolBroken = brokenAppUrls.filter((b) => b.scope === 'tool-link');
+  setStatus('tools-hub', toolBroken.length ? 'error' : 'ok', toolBroken.length ? `${toolBroken.length} broken tool link(s)` : `${(STORE?.tools || []).length} tools OK`, toolBroken.map((b) => `Broken tool URL: ${b.label} — ${b.reason}`));
+  setStatus('cli-hub', isModuleEnabled('cli') ? 'ok' : 'warn', isModuleEnabled('cli') ? 'HubSpot CLI hub enabled' : 'Module disabled in Settings', []);
+  setStatus('daily-reports', isModuleEnabled('updates') ? 'ok' : 'warn', isModuleEnabled('updates') ? 'Reports & updates ready' : 'Module disabled in Settings', []);
+  setStatus('demo-toggle', 'ok', 'Toggleable demo dataset', []);
+  setStatus('core-features', fcCombineWorst(['clients-rail', 'tasks-board', 'columns-custom', 'subtask-tree', 'task-timer', 'docs-assets', 'tools-hub', 'cli-hub', 'daily-reports'].map((k) => nodeStatus[k].state)), 'Workspace modules & links', brokenAppUrls.map((b) => `Broken URL: ${b.label} (${b.reason})`));
+
+  // Integrations & AI
+  setStatus('ai-assistant',
+    !serverReachable ? 'error' : (!geminiConfigured ? 'error' : (aiError ? 'error' : 'ok')),
+    !serverReachable ? 'Server offline' : (!geminiConfigured ? 'GEMINI_API_KEY missing' : (aiError ? String(aiError).slice(0, 60) : 'Gemini AI configured & ready')),
+    !serverReachable ? ['Server unreachable'] : (!geminiConfigured ? ['Set GEMINI_API_KEY in Settings > Secrets'] : (aiError ? [String(aiError)] : []))
+  );
+  setStatus('ai-guardrails', typeof assertNoSecrets === 'function' ? 'ok' : 'error', 'Human-only gates enforced', []);
+  setStatus('gmail-sync',
+    gmailError ? 'error' : (!hasToken ? 'warn' : 'ok'),
+    gmailError ? 'Gmail sync error' : (!hasToken ? 'Not connected (OAuth signed out)' : 'Connected & error-free'),
+    gmailError ? [String(gmailError)] : (!hasToken ? ['Connect Google OAuth to sync Gmail inbox'] : [])
+  );
+  setStatus('sheets-sync',
+    sheetSyncState === 'error' || sheetSyncError ? 'error' : (!hasToken || sheetSyncState === 'idle' ? 'warn' : 'ok'),
+    sheetSyncError ? 'Sheets sync failed' : (!hasToken ? 'OAuth signed out' : (sheetSyncState === 'ok' ? 'Synced cleanly' : 'Not synced yet')),
+    sheetSyncError ? [String(sheetSyncError)] : (!hasToken ? ['Connect Google OAuth to sync Google Sheets'] : [])
+  );
+  setStatus('calendar-sync',
+    calendarError ? 'error' : (!hasToken ? 'warn' : (calendarLoadedKey ? 'ok' : 'warn')),
+    calendarError ? 'Calendar sync error' : (!hasToken ? 'OAuth signed out' : (calendarLoadedKey ? `${calendarEvents.length} event(s) loaded` : 'Not fetched yet')),
+    calendarError ? [String(calendarError)] : (!hasToken ? ['Connect Google OAuth to sync Google Calendar'] : [])
+  );
+  setStatus('integrations', fcCombineWorst(['ai-assistant', 'ai-guardrails', 'gmail-sync', 'sheets-sync', 'calendar-sync'].map((k) => nodeStatus[k].state)), 'AI, Gmail, Sheets & Calendar', []);
+
+  // Failure & Recovery Path Monitors (GREEN = clear, ORANGE = watch, RED = actively failing!)
+  setStatus('fail-missing-key', geminiConfigured ? 'ok' : 'error', geminiConfigured ? 'OK — key configured' : 'ACTIVE — key missing', geminiConfigured ? [] : ['AI features cannot run until GEMINI_API_KEY is set']);
+  setStatus('fail-secret-hit', fcSecretHitCount > 0 ? 'warn' : 'ok', fcSecretHitCount > 0 ? `${fcSecretHitCount} hit(s) blocked` : 'OK — zero leaks blocked', fcSecretHitCount > 0 ? [`Latest: ${fcLastSecretHitLabel}`] : []);
+  setStatus('fail-oauth', (gmailError || calendarError || sheetSyncError) ? 'error' : (!hasToken ? 'warn' : 'ok'), (gmailError || calendarError || sheetSyncError) ? 'ACTIVE — sync error' : (!hasToken ? 'Offline / signed out' : 'OK — OAuth active'), [...(gmailError ? [`Gmail: ${gmailError}`] : []), ...(calendarError ? [`Calendar: ${calendarError}`] : []), ...(sheetSyncError ? [`Sheets: ${sheetSyncError}`] : [])]);
+  setStatus('fail-upstream', (!serverReachable || badAssets.length || fcRuntimeErrors.length) ? 'error' : 'ok', (!serverReachable || badAssets.length) ? 'ACTIVE — server/asset error' : (fcRuntimeErrors.length ? `${fcRuntimeErrors.length} runtime error(s)` : 'OK — zero fetch/JS errors'), [...(!serverReachable ? ['Server /api/system/health unreachable'] : []), ...badAssets.map((a) => `Asset failed: ${a}`), ...fcRuntimeErrors.slice(0, 5).map((e) => `${e.kind}: ${e.message}`)]);
+  setStatus('fail-validation', (brokenFlowLinks.length || brokenAppUrls.length) ? 'error' : 'ok', (brokenFlowLinks.length || brokenAppUrls.length) ? `${brokenFlowLinks.length + brokenAppUrls.length} broken link(s)` : 'OK — all links valid', [...brokenFlowLinks.map((b) => `${b.nodeId}: ${b.detail}`), ...brokenAppUrls.map((b) => `${b.label}: ${b.reason}`)]);
+  setStatus('failure-flows', fcCombineWorst(['fail-missing-key', 'fail-secret-hit', 'fail-oauth', 'fail-upstream', 'fail-validation'].map((k) => nodeStatus[k].state)), 'Live failure monitor', []);
+
+  // Any custom / dynamic nodes get link-check status
+  allNodes.forEach((n) => {
+    if (nodeStatus[n.id]) return;
+    const myBroken = brokenFlowLinks.filter((b) => b.nodeId === n.id).map((b) => b.detail);
+    setStatus(n.id, myBroken.length ? 'error' : 'ok', myBroken.length ? `${myBroken.length} broken link(s)` : 'Custom node OK', myBroken);
+  });
+
+  // Root overall system status
+  const pillarStates = ['principles', 'auth-security', 'core-features', 'integrations', 'failure-flows'].map((k) => nodeStatus[k].state);
+  const rootState = fcCombineWorst(pillarStates);
+  const counts = { ok: 0, warn: 0, error: 0 };
+  allNodes.forEach((n) => {
+    if (n.id === 'root') return;
+    const st = nodeStatus[n.id]?.state || 'ok';
+    counts[st] = (counts[st] || 0) + 1;
+  });
+  setStatus('root', rootState,
+    rootState === 'error' ? `${counts.error} critical issue(s) found` : (rootState === 'warn' ? `${counts.warn} warning(s) to check` : 'All services running smoothly'),
+    []
+  );
+
+  fcHealthReport = {
+    checkedAt: new Date().toLocaleTimeString(),
+    serverReachable,
+    serverData,
+    assetStatus,
+    brokenFlowLinks,
+    brokenAppUrls,
+    nodeStatus,
+    counts,
+  };
+  fcHealthScanning = false;
+  if (currentView === 'flowchart') renderFlowchartView();
 }
 
 function getFlowCatMeta(cat) {
@@ -14112,10 +14517,14 @@ function getVisibleFlowColumns(allNodes) {
 
   const q = fcSearch.trim().toLowerCase();
   const matchesFilter = (n) => {
+    if (fcFilter === 'status-error' && getFlowNodeHealth(n.id).state !== 'error') return false;
+    if (fcFilter === 'status-warn' && getFlowNodeHealth(n.id).state !== 'warn') return false;
+    if (fcFilter === 'status-ok' && getFlowNodeHealth(n.id).state !== 'ok') return false;
     if (fcFilter === 'custom' && !n.isCustom) return false;
-    if (fcFilter !== 'all' && fcFilter !== 'custom' && n.category !== fcFilter) return false;
+    if (fcFilter !== 'all' && fcFilter !== 'custom' && !fcFilter.startsWith('status-') && n.category !== fcFilter) return false;
     if (q) {
-      const hay = `${n.id} ${n.title} ${n.subtitle || ''} ${n.purpose || ''} ${(n.tech || []).join(' ')} ${(n.steps || []).join(' ')} ${n.onFail || ''}`.toLowerCase();
+      const hl = getFlowNodeHealth(n.id);
+      const hay = `${n.id} ${n.title} ${n.subtitle || ''} ${n.purpose || ''} ${hl.summary || ''} ${(hl.issues || []).join(' ')} ${(n.tech || []).join(' ')} ${(n.steps || []).join(' ')} ${n.onFail || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -14343,7 +14752,8 @@ function drawFlowchartWires() {
     if (!n.parent || !nodeEls.has(n.id) || !nodeEls.has(n.parent)) continue;
     const pRect = getRel(nodeEls.get(n.parent));
     const cRect = getRel(nodeEls.get(n.id));
-    const meta = getFlowCatMeta(n.category);
+    const health = getFlowNodeHealth(n.id);
+    const vis = fcHealthReport.checkedAt ? getStatusVisual(health.state) : getFlowCatMeta(n.category);
     const active = fcInspectorOpen && (fcSelectedId === n.id || fcSelectedId === n.parent);
     const vGap = cRect.top - pRect.bottom;
     const dy = Math.max(32, Math.abs(vGap) * 0.54);
@@ -14353,19 +14763,19 @@ function drawFlowchartWires() {
     const eOff2 = `-${(((edgeIdx * 0.37) + 1.05) % 2.1).toFixed(2)}s`;
     edgeIdx += 1;
     if (lite) {
-      paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${meta.color}" />`);
+      paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
       continue;
     }
-    paths.push(`<path class="fc-wire-glow ${active ? 'is-active' : ''}" d="${d}" stroke="${meta.color}" />`);
-    paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${meta.color}" />`);
-    paths.push(`<path class="fc-wire-pulse ${active ? 'is-active' : ''}" d="${d}" stroke="${active ? '#ffffff' : meta.color}" />`);
+    paths.push(`<path class="fc-wire-glow ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
+    paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
+    paths.push(`<path class="fc-wire-pulse ${active ? 'is-active' : ''}" d="${d}" stroke="${active ? '#ffffff' : vis.color}" />`);
     paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}" filter="url(#fcElectronGlow)">
-      <circle r="${active ? '4.8' : '3.6'}" fill="${meta.color}" opacity="${active ? '0.88' : '0.68'}"/>
+      <circle r="${active ? '4.8' : '3.6'}" fill="${vis.color}" opacity="${active ? '0.88' : '0.68'}"/>
       <circle r="${active ? '2.1' : '1.5'}" fill="#ffffff"/>
       <animateMotion dur="${eDur}" begin="${eOff1}" repeatCount="indefinite" path="${d}"/>
     </g>`);
     paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}">
-      <circle r="${active ? '3.4' : '2.4'}" fill="${meta.color}" opacity="${active ? '0.72' : '0.52'}"/>
+      <circle r="${active ? '3.4' : '2.4'}" fill="${vis.color}" opacity="${active ? '0.72' : '0.52'}"/>
       <circle r="${active ? '1.5' : '1.1'}" fill="#ffffff"/>
       <animateMotion dur="${eDur}" begin="${eOff2}" repeatCount="indefinite" path="${d}"/>
     </g>`);
@@ -14411,6 +14821,8 @@ function drawFlowchartWires() {
 function renderFlowInspector(node, byId) {
   if (!node) return '';
   const meta = getFlowCatMeta(node.category);
+  const health = getFlowNodeHealth(node.id);
+  const vis = fcHealthReport.checkedAt ? getStatusVisual(health.state) : meta;
   const parentNode = node.parent ? byId.get(node.parent) : null;
   const kids = getAllFlowNodes().filter((n) => n.parent === node.id);
   const linkNodes = (node.links || []).map((id) => byId.get(id)).filter(Boolean);
@@ -14419,7 +14831,7 @@ function renderFlowInspector(node, byId) {
     <div class="fc-insp-head">
       <div class="fc-insp-head-top">
         <div class="fc-insp-badges">
-          <span class="fc-cat-tag" style="--fc-c:${meta.color};--fc-g:${meta.glow}">${esc(meta.label)}</span>
+          <span class="fc-cat-tag" style="--fc-c:${vis.color};--fc-g:${vis.glow}">${esc(fcHealthReport.checkedAt ? vis.label : meta.label)}</span>
           <span class="fc-id-tag mono">${esc(node.id)}</span>
           ${node.isCustom ? `<span class="fc-custom-tag">Custom</span>` : ''}
         </div>
@@ -14428,10 +14840,22 @@ function renderFlowInspector(node, byId) {
       <h3 class="fc-insp-title">${esc(node.title)}</h3>
       ${node.subtitle ? `<p class="fc-insp-sub">${esc(node.subtitle)}</p>` : ''}
       <div class="fc-insp-top-actions">
+        <button type="button" class="fc-btn-ghost" onclick="runFlowchartHealthScan()" title="Re-run live analyzer check">${fcHealthScanning ? 'Scanning…' : '↻ Re-check'}</button>
         ${node.jumpView ? `<button type="button" class="fc-btn-neon" onclick="setView('${esc(node.jumpView)}')" title="Open this live dashboard view">Open Live View ↗</button>` : ''}
         <button type="button" class="fc-btn-ghost" onclick="openAddFlowNodeModal()" title="Attach a new child feature under this node">+ Add Child</button>
         ${node.isCustom ? `<button type="button" class="fc-btn-danger" onclick="deleteCustomFlowNode('${esc(node.id)}')" title="Remove this custom flowchart node (Undo available)">Remove</button>` : ''}
       </div>
+    </div>
+
+    <div class="fc-insp-section fc-insp-health-box is-${esc(fcHealthReport.checkedAt ? health.state : 'pending')}">
+      <div class="fc-sec-lbl">Live Analyzer Status</div>
+      <div class="fc-insp-health-row">
+        <span class="fc-status-dot is-${esc(fcHealthReport.checkedAt ? health.state : 'pending')}"></span>
+        <strong>${esc(fcHealthReport.checkedAt ? vis.label : 'Not scanned yet')}</strong>
+        <span class="fc-muted mono">${esc(fcHealthReport.checkedAt || '')}</span>
+      </div>
+      <p class="fc-sec-txt" style="margin-top:5px">${esc(health.summary || 'Run Analyze Now to inspect live connections, broken links, and runtime errors.')}</p>
+      ${health.issues?.length ? `<ul class="fc-issue-list">${health.issues.map((iss) => `<li>${esc(iss)}</li>`).join('')}</ul>` : ''}
     </div>
 
     <div class="fc-insp-section">
@@ -14490,20 +14914,29 @@ function renderFlowInspector(node, byId) {
 function renderFlowchartView() {
   const wrap = document.getElementById('flowchartWrap');
   if (!wrap) return;
+  if (!fcHealthReport.checkedAt && !fcHealthScanning) {
+    setTimeout(() => runFlowchartHealthScan({ probeAssets: true }), 40);
+  }
   const allNodes = getAllFlowNodes();
   const { cols, childrenMap, byId } = getVisibleFlowColumns(allNodes);
   if (!byId.has(fcSelectedId)) fcSelectedId = 'root';
   const selectedNode = byId.get(fcSelectedId) || allNodes[0];
+  const counts = fcHealthReport.counts || { ok: 0, warn: 0, error: 0 };
+  const flaggedNodes = fcHealthReport.checkedAt
+    ? allNodes.filter((n) => n.id !== 'root' && ['error', 'warn'].includes(getFlowNodeHealth(n.id).state))
+        .sort((a, b) => (getFlowNodeHealth(a.id).state === 'error' ? -1 : 1) - (getFlowNodeHealth(b.id).state === 'error' ? -1 : 1))
+    : [];
 
   wrap.innerHTML = `
     <div class="fc-shell">
       <div class="fc-topbar">
         <div class="fc-title-block">
-          <div class="fc-eyebrow">DARK-MODE ARCHITECTURE &amp; SPIDERWEB MAP</div>
+          <div class="fc-eyebrow">LIVE APP ANALYZER &amp; DEBUGGER FLOWCHART</div>
           <h2 class="fc-heading">System Waterfall Flowchart <span class="fc-count mono">${allNodes.length} nodes</span></h2>
         </div>
         <div class="fc-controls">
-          <input type="search" class="fc-search" id="fcSearchInput" value="${esc(fcSearch)}" placeholder="Search actions, tech, failures…" title="Filter nodes by name, technology, step, or failure path" oninput="fcSearch=this.value;renderFlowchartView()">
+          <button type="button" class="fc-btn-neon" onclick="runFlowchartHealthScan({probeAssets:true})" ${fcHealthScanning ? 'disabled' : ''} title="Run live check against server, assets, broken links, integrations & runtime errors">${fcHealthScanning ? 'Scanning…' : '↻ Analyze Now'}</button>
+          <input type="search" class="fc-search" id="fcSearchInput" value="${esc(fcSearch)}" placeholder="Search services, errors, links…" title="Filter nodes by name, error, technology, or failure path" oninput="fcSearch=this.value;renderFlowchartView()">
           <button type="button" class="fc-btn-ghost ${fcShowSpiderweb ? 'active' : ''}" onclick="fcShowSpiderweb=!fcShowSpiderweb;drawFlowchartWires();this.classList.toggle('active',fcShowSpiderweb)" title="Toggle spiderweb cross-dependency arcs between related systems">Spiderweb</button>
           <button type="button" class="fc-btn-ghost" onclick="expandAllFlowNodes()" title="Expand every branch and dependency tree">Expand All</button>
           <button type="button" class="fc-btn-ghost" onclick="collapseToCoreFlowNodes()" title="Collapse tree back to top-level pillars">Collapse</button>
@@ -14512,13 +14945,37 @@ function renderFlowchartView() {
             <span class="fc-zoom-lbl mono" id="fcZoomLbl">${Math.round(fcZoom * 100)}%</span>
             <button type="button" class="fc-btn-ghost" onclick="setFlowZoom(fcZoom+0.1)" title="Zoom in">+</button>
           </div>
-          <button type="button" class="fc-btn-neon" onclick="openAddFlowNodeModal()" title="Add a new feature or future integration node to the live flowchart">+ Add Feature</button>
+          <button type="button" class="fc-btn-ghost" onclick="openAddFlowNodeModal()" title="Add a new feature or future integration node to the live flowchart">+ Add Feature</button>
         </div>
       </div>
+
+      <div class="fc-health-strip">
+        <button type="button" class="fc-health-pill is-ok ${fcFilter === 'status-ok' ? 'active' : ''}" onclick="fcFilter=fcFilter==='status-ok'?'all':'status-ok';renderFlowchartView()"><span class="fc-status-dot is-ok"></span>${counts.ok} Running</button>
+        <button type="button" class="fc-health-pill is-warn ${fcFilter === 'status-warn' ? 'active' : ''}" onclick="fcFilter=fcFilter==='status-warn'?'all':'status-warn';renderFlowchartView()"><span class="fc-status-dot is-warn"></span>${counts.warn} Warnings</button>
+        <button type="button" class="fc-health-pill is-error ${fcFilter === 'status-error' ? 'active' : ''}" onclick="fcFilter=fcFilter==='status-error'?'all':'status-error';renderFlowchartView()"><span class="fc-status-dot is-error"></span>${counts.error} Critical</button>
+        <span class="fc-health-meta mono">${fcHealthScanning ? 'Running live health scan…' : (fcHealthReport.checkedAt ? `Last scan: ${esc(fcHealthReport.checkedAt)} · ${fcRuntimeErrors.length} JS error(s) · ${fcHealthReport.brokenAppUrls.length + fcHealthReport.brokenFlowLinks.length} broken link(s)` : 'Preparing live scan…')}</span>
+        ${flaggedNodes.length ? `<button type="button" class="fc-btn-ghost" style="margin-left:auto" onclick="fcIssuesExpanded=!fcIssuesExpanded;renderFlowchartView()">${fcIssuesExpanded ? 'Hide Issues' : `Debug ${flaggedNodes.length} Issue${flaggedNodes.length === 1 ? '' : 's'}`}</button>` : ''}
+      </div>
+
+      ${(flaggedNodes.length && fcIssuesExpanded) ? `
+        <div class="fc-issues-bar">
+          ${flaggedNodes.map((n) => {
+            const hl = getFlowNodeHealth(n.id);
+            return `<button type="button" class="fc-issue-chip is-${hl.state}" onclick="jumpToFlowNode('${esc(n.id)}')">
+              <span class="fc-status-dot is-${hl.state}"></span>
+              <strong>${esc(n.title)}</strong>
+              <span>${esc(hl.summary || '')}</span>
+            </button>`;
+          }).join('')}
+        </div>
+      ` : ''}
 
       <div class="fc-filter-bar" role="group" aria-label="Filter flowchart category">
         ${[
           ['all', 'All Systems'],
+          ['status-error', 'Critical Errors'],
+          ['status-warn', 'Warnings'],
+          ['status-ok', 'Running'],
           ['core', 'Core'],
           ['tech', 'Technologies'],
           ['feature', 'Features'],
@@ -14541,6 +14998,8 @@ function renderFlowchartView() {
                   <div class="fc-tier-nodes">
                     ${colNodes.map((n) => {
                       const meta = getFlowCatMeta(n.category);
+                      const health = getFlowNodeHealth(n.id);
+                      const vis = fcHealthReport.checkedAt ? getStatusVisual(health.state) : meta;
                       const kids = childrenMap.get(n.id) || [];
                       const expanded = fcExpanded.has(n.id);
                       const selected = fcInspectorOpen && fcSelectedId === n.id;
@@ -14551,13 +15010,13 @@ function renderFlowchartView() {
                         n.parent === selectedNode.id
                       );
                       return `
-                        <div class="fc-node ${selected ? 'is-selected' : ''} ${linkedToSelected ? 'is-linked' : ''}" data-fc-id="${esc(n.id)}" style="--fc-c:${meta.color};--fc-g:${meta.glow}" role="button" tabindex="0" onclick="toggleFlowNode('${esc(n.id)}', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFlowNode('${esc(n.id)}',event);}" title="${esc(n.title)} — click to slide in details${kids.length ? ' and expand/collapse children' : ''}">
+                        <div class="fc-node fc-status-${esc(fcHealthReport.checkedAt ? health.state : 'pending')} ${selected ? 'is-selected' : ''} ${linkedToSelected ? 'is-linked' : ''}" data-fc-id="${esc(n.id)}" style="--fc-c:${vis.color};--fc-g:${vis.glow}" role="button" tabindex="0" onclick="toggleFlowNode('${esc(n.id)}', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFlowNode('${esc(n.id)}',event);}" title="${esc(n.title)} — ${esc(health.summary || '')}">
                           <div class="fc-node-top">
-                            <span class="fc-node-cat">${esc(meta.label)}</span>
+                            <span class="fc-node-cat"><span class="fc-status-dot is-${esc(fcHealthReport.checkedAt ? health.state : 'pending')}"></span>${esc(fcHealthReport.checkedAt ? vis.label : meta.label)}</span>
                             ${kids.length ? `<span class="fc-node-kids mono">${expanded ? '−' : '+'} ${kids.length}</span>` : ''}
                           </div>
                           <div class="fc-node-title">${esc(n.title)}</div>
-                          ${n.subtitle ? `<div class="fc-node-sub">${esc(n.subtitle)}</div>` : ''}
+                          <div class="fc-node-sub">${esc(fcHealthReport.checkedAt ? (health.summary || n.subtitle || '') : (n.subtitle || ''))}</div>
                         </div>
                       `;
                     }).join('')}
@@ -17973,6 +18432,7 @@ function renderCmsBulkView() {
       </div>
       <span class="ov-meta-text">${visiblePages.length} shown · ${cmsBulkState.selectedIds.size} selected</span>
     </div>
+    ${renderCmsPresetBar(slug)}
     ${renderCmsModeBody(visiblePages)}
     ${cmsBulkState.pagingAfter ? `<div class="d-flex justify-content-center mt-3"><button type="button" class="dv-btn" onclick="loadCmsLivePages(true)">Load Next Page Batch</button></div>` : ''}
   </div>
@@ -18401,8 +18861,704 @@ function renderHelpGuideView() {
   renderHelpGuideResults();
 }
 
-// Ensure theme preset, Lite Mode, filters drawer, quick commands bar, and module state sync immediately on load
+// ================================================================
+// COLLAPSIBLE SIDEBAR GROUPS (Cleaner Navigation, Zero Lost Tabs)
+// ================================================================
+
+const SIDE_GROUP_STORAGE_KEY = 'hubSideGroupsV1';
+let sideGroupState = { core: true, hubspot: true, docs: false, admin: false };
+
+function loadSideGroupState() {
+  try {
+    const raw = localStorage.getItem(SIDE_GROUP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        sideGroupState = {
+          core: parsed.core !== false,
+          hubspot: parsed.hubspot !== false,
+          docs: Boolean(parsed.docs),
+          admin: Boolean(parsed.admin),
+        };
+      }
+    }
+  } catch {}
+}
+
+function saveSideGroupState() {
+  try { localStorage.setItem(SIDE_GROUP_STORAGE_KEY, JSON.stringify(sideGroupState)); } catch {}
+}
+
+function applySideGroupState() {
+  Object.keys(sideGroupState).forEach((key) => {
+    const open = Boolean(sideGroupState[key]);
+    const head = document.querySelector(`.side-group-head[data-side-group="${key}"]`);
+    const body = document.querySelector(`.side-group-body[data-side-body="${key}"]`);
+    if (head) head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (body) body.hidden = !open;
+  });
+}
+
+function toggleSideGroup(key) {
+  if (!(key in sideGroupState)) return;
+  sideGroupState[key] = !sideGroupState[key];
+  saveSideGroupState();
+  applySideGroupState();
+}
+
+function autoExpandSideGroupForView(viewId) {
+  const map = {
+    overview: 'core', cockpit: 'core', board: 'core', list: 'core', calendar: 'core', gantt: 'core', table: 'core', activity: 'core', support: 'core',
+    'cms-bulk': 'hubspot', cli: 'hubspot', tools: 'hubspot', flowchart: 'hubspot',
+    docs: 'docs', updates: 'docs', daily: 'docs', help: 'docs',
+    'ai-audit': 'admin', vault: 'admin', settings: 'admin',
+  };
+  const grp = map[viewId];
+  if (grp && !sideGroupState[grp]) {
+    sideGroupState[grp] = true;
+    saveSideGroupState();
+    applySideGroupState();
+  }
+}
+
+// ================================================================
+// ONE-CLICK EMAIL → TASK CONVERSION (With Subtasks & Undo)
+// ================================================================
+
+function quickCreateTaskFromEmail(messageId) {
+  if (!STORE) return;
+  const m = (STORE.emailSummaries || []).find((x) => x.messageId === messageId);
+  if (!m) return;
+  const existing = (STORE.tasks || []).find((tk) => tk.sourceEmailId === m.messageId);
+  if (existing) {
+    openDetail(existing.id);
+    toast('Task already linked to this email');
+    return;
+  }
+  const clientSlug = (m.clientSlug && m.clientSlug !== 'unassigned') ? m.clientSlug : (activeClient !== 'all' ? activeClient : (clientNames()[0] || 'general'));
+  ensureClientExists(clientSlug);
+  const id = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  const actionItems = Array.isArray(m.actionItems) ? m.actionItems.filter((a) => String(a || '').trim()) : [];
+  const subtasks = actionItems.slice(0, 8).map((label, idx) => normalizeSubtask({
+    id: `sub-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+    text: String(label).trim().slice(0, 180),
+    priority: m.urgency === 'high' ? 'high' : 'normal',
+    status: 'queue',
+    done: false,
+    parentId: null,
+  }));
+  const notesLines = [
+    `From: ${m.fromName || m.fromEmail} <${m.fromEmail || ''}>`,
+    m.summary ? `\nSummary: ${m.summary}` : '',
+    m.gmailUrl ? `\nGmail: ${m.gmailUrl}` : '',
+  ].filter(Boolean).join('\n');
+  const priority = m.urgency === 'high' ? 'high' : m.urgency === 'low' ? 'low' : 'normal';
+  const task = {
+    id,
+    title: String(m.subject || 'Follow up on client email').trim().slice(0, 180),
+    client: clientSlug,
+    status: m.urgency === 'high' ? 'next' : 'queue',
+    priority,
+    due: todayStr(),
+    blocker: '',
+    notes: notesLines,
+    sourceEmailId: m.messageId,
+    subtasks,
+    comments: [],
+    timeLogs: [],
+    created: new Date().toISOString(),
+    started: '',
+    done: '',
+  };
+  STORE.tasks.unshift(task);
+  logActivity('task', `1-click created task "${task.title}" from email`, clientSlug, { actor: 'human' });
+  persistLocal({ triggerAutoSync: false });
+  pushUndo(`Create "${task.title}"`, () => {
+    STORE.tasks = (STORE.tasks || []).filter((x) => x.id !== id);
+    persistLocal({ triggerAutoSync: false });
+    renderAllUI();
+  });
+  renderAllUI();
+  toast(`Created task for ${clientSlug}${subtasks.length ? ` (${subtasks.length} subtask${subtasks.length === 1 ? '' : 's'})` : ''}`, { undo: true });
+}
+
+// ================================================================
+// UNIFIED CLIENT COCKPIT (Strictly Isolated Single-Client Hub)
+// ================================================================
+
+const cockpitState = {
+  clientSlug: '',
+  taskFilter: 'active', // 'active' | 'urgent' | 'blocked' | 'done' | 'all'
+};
+
+function getCockpitClientSlug() {
+  const names = clientNames();
+  if (cockpitState.clientSlug && names.includes(cockpitState.clientSlug)) return cockpitState.clientSlug;
+  if (activeClient && activeClient !== 'all' && names.includes(activeClient)) return activeClient;
+  return names[0] || '';
+}
+
+function setCockpitClient(slug) {
+  cockpitState.clientSlug = slug;
+  if (slug && clientNames().includes(slug)) setActiveClient(slug);
+  renderClientCockpit();
+}
+
+function setCockpitTaskFilter(filter) {
+  cockpitState.taskFilter = filter || 'active';
+  renderClientCockpit();
+}
+
+function copyIsolatedClientBrief(slug) {
+  if (!STORE || !slug) return;
+  const c = getClientRecord(slug) || { slug };
+  const cTasks = (STORE.tasks || []).filter((t) => t.client === slug);
+  const open = cTasks.filter((t) => t.status !== 'done');
+  const blocked = open.filter((t) => t.status === 'blocked');
+  const urgent = open.filter((t) => t.priority === 'urgent');
+  const cEmails = (STORE.emailSummaries || []).filter((m) => m.clientSlug === slug);
+  const unread = cEmails.filter((m) => m.unread);
+  const cDocs = (STORE.clientDocs || []).filter((d) => d.clientSlug === slug);
+  const cAssets = (STORE.clientAssets || []).filter((a) => a.clientSlug === slug);
+  const brief = [
+    `# Client Context Brief — ${slug} (Isolated Read-Only Snapshot)`,
+    `Generated: ${todayStr()}`,
+    `HubSpot Portal ID: ${c.hsPortalId || 'Not set'} | CLI Alias: ${c.hsAccount || 'Not set'}`,
+    `Git Mode: ${c.gitEnabled ? (c.gitRepoUrl ? `GitHub Linked (${c.gitBranch || 'main'})` : 'Local Git Only') : 'Disabled'} | Sync: ${c.gitSyncStatus || 'unchecked'}`,
+    '',
+    `## Task Status (${open.length} open · ${urgent.length} urgent · ${blocked.length} blocked)`,
+    ...open.slice(0, 15).map((t) => `- [${statusLabel(t.status)}${t.priority === 'urgent' ? ' / URGENT' : ''}] ${t.title}${t.due ? ` (due ${t.due})` : ''}${t.blocker ? ` — Blocker: ${t.blocker}` : ''}`),
+    '',
+    `## Recent Emails (${cEmails.length} total · ${unread.length} unread)`,
+    ...cEmails.slice(0, 8).map((m) => `- ${m.unread ? '[UNREAD] ' : ''}${m.subject || '(No subject)'} — ${m.fromName || m.fromEmail || ''}`),
+    '',
+    `## Docs & Assets (${cDocs.length} docs · ${cAssets.length} assets)`,
+    ...cDocs.slice(0, 10).map((d) => `- Doc: ${d.title || 'Untitled'}`),
+    ...cAssets.slice(0, 10).map((a) => `- Asset: ${a.name || 'Unnamed'}`),
+    '',
+    'Note: Strictly isolated to this client only. Contains zero credentials, tokens, or other clients.',
+  ].join('\n');
+  copyTextToClipboard(brief, `Copied isolated brief for ${slug} (zero other clients or secrets)`);
+}
+
+function renderClientCockpit() {
+  const wrap = document.getElementById('cockpitWrap');
+  if (!wrap || !STORE) return;
+  const names = clientNames();
+  if (!names.length) {
+    wrap.innerHTML = `<div class="panel-box help-empty">
+      <div class="help-empty-title">No client workspaces yet</div>
+      <div class="ov-meta-text">Create your first client to open its unified, isolated Client Cockpit with tasks, emails, docs, assets, Git, and quick links in one view.</div>
+      <div class="mt-3"><button type="button" class="dv-btn primary" onclick="openNewClientWizard()">+ New Client</button></div>
+    </div>`;
+    return;
+  }
+
+  const slug = getCockpitClientSlug();
+  cockpitState.clientSlug = slug;
+  const c = getClientRecord(slug) || { slug };
+  const hs = getClientHsBadge(c);
+  const gh = getClientGitBadge(c);
+
+  // Strictly isolated data for THIS client only (zero cross-client bleed)
+  const cTasksAll = (STORE.tasks || []).filter((t) => t.client === slug);
+  const openTasks = cTasksAll.filter((t) => t.status !== 'done');
+  const urgentTasks = openTasks.filter((t) => t.priority === 'urgent');
+  const blockedTasks = openTasks.filter((t) => t.status === 'blocked');
+  const doneTasks = cTasksAll.filter((t) => t.status === 'done');
+
+  const visibleTasks = cockpitState.taskFilter === 'active'
+    ? openTasks
+    : cockpitState.taskFilter === 'urgent'
+      ? urgentTasks
+      : cockpitState.taskFilter === 'blocked'
+        ? blockedTasks
+        : cockpitState.taskFilter === 'done'
+          ? doneTasks
+          : cTasksAll;
+
+  const cEmails = (STORE.emailSummaries || []).filter((m) => m.clientSlug === slug);
+  const unreadEmails = cEmails.filter((m) => m.unread);
+  const cDocs = (STORE.clientDocs || []).filter((d) => d.clientSlug === slug);
+  const cAssets = (STORE.clientAssets || []).filter((a) => a.clientSlug === slug);
+  const links = Array.isArray(c.quickActions) ? c.quickActions : [];
+
+  const metaBits = [];
+  if (c.phase) metaBits.push(c.phase);
+  if (c.hsPortalId) metaBits.push(`Portal #${c.hsPortalId}`);
+  if (c.localFolder) metaBits.push(c.localFolder);
+
+  wrap.innerHTML = `<div class="dv-head cockpit-head">
+    <div>
+      <div class="cockpit-eyebrow">Isolated Single-Client Hub</div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <div class="dv-title">${esc(slug)}</div>
+        <span class="conn-pill is-${hs.state}" title="${esc(hs.title)}">HS</span>
+        <span class="conn-pill is-${gh.state}" title="${esc(gh.title)}">GH</span>
+      </div>
+      ${metaBits.length ? `<div class="cockpit-sub-meta">${metaBits.map((b) => `<span>${esc(b)}</span>`).join('<span aria-hidden="true">·</span>')}</div>` : ''}
+    </div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <select class="s-select" onchange="setCockpitClient(this.value)" aria-label="Switch active client in Cockpit">
+        ${names.map((n) => `<option value="${esc(n)}" ${n === slug ? 'selected' : ''}>Client: ${esc(n)}</option>`).join('')}
+      </select>
+      <button type="button" class="dv-btn" onclick="copyIsolatedClientBrief('${esc(slug)}')" title="Copy a strictly read-only brief containing only this client's status">Copy Brief</button>
+      <button type="button" class="dv-btn" onclick="openClientDevModal('${esc(slug)}')">Local Dev</button>
+      <button type="button" class="dv-btn primary" onclick="openAddTask('${esc(slug)}')">+ New Task</button>
+    </div>
+  </div>
+
+  <div class="cockpit-kpi-strip tabular-nums">
+    <button type="button" class="cockpit-kpi" onclick="setCockpitTaskFilter('active')">
+      <span class="cockpit-kpi-lbl">Open Tasks</span>
+      <span class="cockpit-kpi-val">${openTasks.length}</span>
+    </button>
+    <button type="button" class="cockpit-kpi" onclick="setCockpitTaskFilter('urgent')">
+      <span class="cockpit-kpi-lbl">Urgent / Blocked</span>
+      <span class="cockpit-kpi-val ${(urgentTasks.length || blockedTasks.length) ? 'is-danger' : ''}">${urgentTasks.length} / ${blockedTasks.length}</span>
+    </button>
+    <button type="button" class="cockpit-kpi" onclick="setActiveClient('${esc(slug)}');setView('activity')">
+      <span class="cockpit-kpi-lbl">Unread Emails</span>
+      <span class="cockpit-kpi-val ${unreadEmails.length ? 'is-warn' : ''}">${unreadEmails.length}</span>
+    </button>
+    <button type="button" class="cockpit-kpi" onclick="openClientDocsManager('${esc(slug)}','editor')">
+      <span class="cockpit-kpi-lbl">Docs &amp; Assets</span>
+      <span class="cockpit-kpi-val">${cDocs.length} / ${cAssets.length}</span>
+    </button>
+  </div>
+
+  <div class="row g-3">
+    <div class="col-12 col-lg-7 d-flex flex-column gap-3">
+      <section class="panel-box cockpit-panel">
+        <div class="ov-section-head">
+          <h3>Tasks (${visibleTasks.length})</h3>
+          <div class="seg-bar">
+            <button type="button" class="seg-btn ${cockpitState.taskFilter === 'active' ? 'active' : ''}" onclick="setCockpitTaskFilter('active')">Open</button>
+            <button type="button" class="seg-btn ${cockpitState.taskFilter === 'urgent' ? 'active' : ''}" onclick="setCockpitTaskFilter('urgent')">Urgent</button>
+            <button type="button" class="seg-btn ${cockpitState.taskFilter === 'blocked' ? 'active' : ''}" onclick="setCockpitTaskFilter('blocked')">Blocked</button>
+            <button type="button" class="seg-btn ${cockpitState.taskFilter === 'done' ? 'active' : ''}" onclick="setCockpitTaskFilter('done')">Done</button>
+          </div>
+        </div>
+        ${visibleTasks.length ? `<div class="cockpit-list">${visibleTasks.slice(0, 14).map((t) => `
+          <button type="button" class="cockpit-row" onclick="openDetail('${esc(t.id)}')">
+            <div class="cockpit-row-main">
+              <div class="cockpit-row-title">${esc(t.title)}</div>
+              <div class="cockpit-row-meta">
+                <span>${esc(statusLabel(t.status))}</span>
+                ${t.priority === 'urgent' ? '<span aria-hidden="true">·</span><span class="is-danger">Urgent</span>' : (t.priority === 'high' ? '<span aria-hidden="true">·</span><span class="is-warn">High</span>' : '')}
+                ${t.due ? `<span aria-hidden="true">·</span><span class="mono">Due ${esc(t.due)}</span>` : ''}
+                ${t.blocker ? `<span aria-hidden="true">·</span><span>Blocker: ${esc(String(t.blocker).slice(0, 48))}</span>` : ''}
+              </div>
+            </div>
+            <span class="cockpit-row-go">Open</span>
+          </button>`).join('')}</div>` : `<div class="git-empty-state">No ${esc(cockpitState.taskFilter)} tasks for ${esc(slug)}.</div>`}
+        <div class="d-flex justify-content-between align-items-center mt-2 pt-2" style="border-top:1px solid var(--line)">
+          <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');setView('board')">Open Board View</button>
+          <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');setView('updates')">Weekly Update Draft</button>
+        </div>
+      </section>
+
+      <section class="panel-box cockpit-panel">
+        <div class="ov-section-head">
+          <h3>Recent Emails (${cEmails.length})</h3>
+          <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');setView('activity')">Full Inbox</button>
+        </div>
+        ${cEmails.length ? `<div class="cockpit-list">${cEmails.slice(0, 6).map((m) => {
+          const linked = cTasksAll.find((tk) => tk.sourceEmailId === m.messageId);
+          return `<div class="cockpit-email-row ${m.unread ? 'is-unread' : ''}">
+            <div class="cockpit-row-main" onclick="openEmailFromNotif('${esc(m.messageId)}')" style="cursor:pointer">
+              <div class="cockpit-row-title">${esc(m.subject || '(No subject)')}</div>
+              <div class="cockpit-row-meta">
+                <span>${esc(m.fromName || m.fromEmail || '')}</span>
+                ${m.urgency === 'high' ? '<span aria-hidden="true">·</span><span class="is-danger">High urgency</span>' : ''}
+                ${m.unread ? '<span aria-hidden="true">·</span><span class="is-warn">Unread</span>' : ''}
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-1 flex-none">
+              ${linked
+                ? `<button type="button" class="dv-btn" onclick="openDetail('${esc(linked.id)}')">Linked ✓</button>`
+                : `<button type="button" class="dv-btn primary" onclick="quickCreateTaskFromEmail('${esc(m.messageId)}')" title="Create task with subtasks in one click">→ Task</button>`}
+            </div>
+          </div>`;
+        }).join('')}</div>` : `<div class="git-empty-state">No synced emails matched to ${esc(slug)} yet.</div>`}
+      </section>
+    </div>
+
+    <div class="col-12 col-lg-5 d-flex flex-column gap-3">
+      <section class="panel-box cockpit-panel">
+        <div class="ov-section-head">
+          <h3>Quick Actions &amp; Links (${links.length})</h3>
+          <button type="button" class="dv-btn" onclick="openQuickActionModal('${esc(slug)}')">+ Add Link</button>
+        </div>
+        ${links.length ? `<div class="cockpit-list">${links.map((lk) => {
+          const url = safeHttpUrl(lk.url);
+          const meta = quickLinkMeta(lk.kind);
+          return `<a class="cockpit-link-row" href="${esc(url || '#')}" ${url ? 'target="_blank" rel="noopener noreferrer"' : 'onclick="event.preventDefault()"'}>
+            <span class="cqr-tag ${meta.cls}">${meta.tag}</span>
+            <span class="cockpit-row-title">${esc(lk.label)}</span>
+            <span class="ov-meta-text">↗</span>
+          </a>`;
+        }).join('')}</div>` : `<div class="git-empty-state">Add HubSpot Edit, Staging, Live, or Figma links for one-click access.</div>`}
+        <div class="d-flex gap-2 flex-wrap mt-2 pt-2" style="border-top:1px solid var(--line)">
+          <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');setCmsClient('${esc(slug)}');setView('cms-bulk')">CMS Bulk Editor</button>
+          <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');setView('cli')">HubSpot CLI</button>
+        </div>
+      </section>
+
+      <section class="panel-box cockpit-panel">
+        <div class="ov-section-head">
+          <h3>Docs &amp; Assets (${cDocs.length} · ${cAssets.length})</h3>
+          <div class="d-flex gap-1">
+            <button type="button" class="dv-btn" onclick="setActiveClient('${esc(slug)}');docsTab='editor';setView('docs');createNewClientDoc('doc')">+ Doc</button>
+            <button type="button" class="dv-btn" onclick="openAddAssetModal('${esc(slug)}',null)">+ Asset</button>
+          </div>
+        </div>
+        ${(cDocs.length || cAssets.length) ? `<div class="cockpit-list">
+          ${cDocs.slice(0, 5).map((d) => `<button type="button" class="cockpit-row" onclick="openClientDocById('${esc(d.id)}','${esc(slug)}')">
+            <div class="cockpit-row-main"><div class="cockpit-row-title">${esc(d.title || 'Untitled Document')}</div><div class="cockpit-row-meta"><span>Doc · ${esc(DOC_CATEGORIES?.[d.category] || d.category || 'note')}</span></div></div>
+            <span class="cockpit-row-go">Edit</span>
+          </button>`).join('')}
+          ${cAssets.slice(0, 4).map((a) => `<button type="button" class="cockpit-row" onclick="openAssetPreview('${esc(a.id)}')">
+            <div class="cockpit-row-main"><div class="cockpit-row-title">${esc(a.name || 'Unnamed Asset')}</div><div class="cockpit-row-meta"><span>Asset · ${esc(a.folder || a.kind || 'file')}</span></div></div>
+            <span class="cockpit-row-go">View</span>
+          </button>`).join('')}
+        </div>` : `<div class="git-empty-state">No docs or assets saved for ${esc(slug)} yet.</div>`}
+      </section>
+
+      <section class="panel-box cockpit-panel cockpit-isolation-note">
+        <div class="ov-meta-text"><b>Isolation active:</b> Everything in this Cockpit is strictly scoped to <b>${esc(slug)}</b> only. Push, pull, revert, and CMS draft actions still require explicit human approval.</div>
+      </section>
+    </div>
+  </div>
+
+  <div class="mt-3">${renderClientGitPanel(c)}</div>`;
+}
+
+// ================================================================
+// CMS BULK EDITOR — SAVED PRESETS / RECIPES (Human-Only, No Tokens)
+// ================================================================
+
+function ensureCmsPresets() {
+  if (!STORE) return [];
+  if (!Array.isArray(STORE.cmsPresets)) {
+    STORE.cmsPresets = [
+      {
+        id: 'preset-year-2026',
+        name: 'Annual Year Refresh (2025 → 2026)',
+        clientSlug: '*',
+        mode: 'replace',
+        data: { find: '2025', replace: '2026', caseSensitive: false, wholeWord: true, scopes: { htmlTitle: true, metaDescription: true, name: false, moduleFields: true } },
+      },
+      {
+        id: 'preset-staging-clone',
+        name: 'Staging Draft Prefix',
+        clientSlug: '*',
+        mode: 'clone',
+        data: { namePrefix: '[STAGING] ', nameSuffix: '', slugPrefix: 'staging-' },
+      },
+      {
+        id: 'preset-hero-heading',
+        name: 'Hero Banner Heading Field',
+        clientSlug: '*',
+        mode: 'modules',
+        data: { fieldPath: 'layoutSections.dnd_area.rows[0].columns[0].widgets[0].params.heading', newValue: '' },
+      },
+    ];
+  }
+  return STORE.cmsPresets;
+}
+
+function getVisibleCmsPresets(slug) {
+  return ensureCmsPresets().filter((p) => p.clientSlug === '*' || !p.clientSlug || p.clientSlug === slug);
+}
+
+function applyCmsPreset(presetId) {
+  const preset = ensureCmsPresets().find((p) => p.id === presetId);
+  if (!preset) return;
+  cmsBulkState.mode = preset.mode || cmsBulkState.mode;
+  const d = preset.data || {};
+  if (preset.mode === 'replace') {
+    cmsBulkState.replaceOpts = {
+      find: String(d.find || ''),
+      replace: String(d.replace || ''),
+      caseSensitive: Boolean(d.caseSensitive),
+      wholeWord: Boolean(d.wholeWord),
+      scopes: { htmlTitle: true, metaDescription: true, name: false, moduleFields: true, ...(d.scopes || {}) },
+    };
+  } else if (preset.mode === 'clone') {
+    cmsBulkState.cloneOpts = {
+      namePrefix: String(d.namePrefix || ''),
+      nameSuffix: String(d.nameSuffix || ''),
+      slugPrefix: String(d.slugPrefix || ''),
+    };
+  } else if (preset.mode === 'create') {
+    cmsBulkState.createOpts.templatePath = String(d.templatePath || '');
+    cmsBulkState.createOpts.language = String(d.language || 'en');
+  } else if (preset.mode === 'modules') {
+    cmsBulkState.moduleOpts.fieldPath = String(d.fieldPath || '');
+    if (d.newValue !== undefined) cmsBulkState.moduleOpts.newValue = String(d.newValue);
+  }
+  toast(`Loaded preset "${preset.name}" — review & queue manually`);
+  renderCmsBulkView();
+}
+
+async function saveCurrentCmsPreset() {
+  const mode = cmsBulkState.mode;
+  if (mode === 'seo') {
+    toast('Switch to Find & Replace, Clone, Create, or Modules to save a reusable recipe');
+    return;
+  }
+  const slug = getActiveCmsClientSlug();
+  const name = await hubPrompt(`Name this reusable ${mode} preset (saves settings only, never tokens):`, '', 'Save CMS Preset');
+  if (!name || !String(name).trim()) return;
+  let data = {};
+  if (mode === 'replace') data = JSON.parse(JSON.stringify(cmsBulkState.replaceOpts));
+  else if (mode === 'clone') data = JSON.parse(JSON.stringify(cmsBulkState.cloneOpts));
+  else if (mode === 'create') data = { templatePath: cmsBulkState.createOpts.templatePath, language: cmsBulkState.createOpts.language };
+  else if (mode === 'modules') data = JSON.parse(JSON.stringify(cmsBulkState.moduleOpts));
+
+  if (!assertNoSecrets({ Preset: name, Data: JSON.stringify(data) }, 'CMS preset')) return;
+  const presets = ensureCmsPresets();
+  presets.unshift({
+    id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    name: String(name).trim().slice(0, 80),
+    clientSlug: slug || '*',
+    mode,
+    data,
+  });
+  persistLocal({ triggerAutoSync: false });
+  toast(`Saved preset "${String(name).trim()}"`);
+  renderCmsBulkView();
+}
+
+function deleteCmsPreset(presetId) {
+  const presets = ensureCmsPresets();
+  const target = presets.find((p) => p.id === presetId);
+  if (!target) return;
+  STORE.cmsPresets = presets.filter((p) => p.id !== presetId);
+  persistLocal({ triggerAutoSync: false });
+  pushUndo(`Delete preset "${target.name}"`, () => {
+    ensureCmsPresets().unshift(target);
+    persistLocal({ triggerAutoSync: false });
+    renderCmsBulkView();
+  });
+  renderCmsBulkView();
+  toast(`Deleted preset "${target.name}"`, { undo: true });
+}
+
+function renderCmsPresetBar(slug) {
+  const presets = getVisibleCmsPresets(slug);
+  return `<div class="cms-preset-bar">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <span class="cms-preset-label">Saved Presets</span>
+      ${presets.map((p) => `<span class="cms-preset-item">
+        <button type="button" class="cms-preset-btn" onclick="applyCmsPreset('${esc(p.id)}')" title="Apply ${esc(p.mode)} recipe (never auto-executes)">${esc(p.name)}</button>
+        <button type="button" class="cms-preset-del" onclick="deleteCmsPreset('${esc(p.id)}')" aria-label="Delete preset ${esc(p.name)}" title="Delete preset">×</button>
+      </span>`).join('')}
+    </div>
+    <button type="button" class="dv-btn" onclick="saveCurrentCmsPreset()" title="Save current mode fields as a reusable recipe (no tokens stored)">+ Save Preset</button>
+  </div>`;
+}
+
+// ================================================================
+// HARDENED SQLITE CLIENT DOCUMENTS BRIDGE (Revisions & Tamper Check)
+// ================================================================
+
+const docsDbState = {
+  status: 'pending', // 'pending' | 'ok' | 'warn' | 'error'
+  encryptedAtRest: false,
+  activeDocs: 0,
+  revisions: 0,
+  initialSynced: false,
+  syncing: false,
+  lastError: '',
+};
+
+function docsApiHeaders(extra = {}) {
+  const h = {
+    'X-Requested-With': 'HubSpot-Commands-Center',
+    ...extra,
+  };
+  if (typeof serverLockToken !== 'undefined' && serverLockToken) {
+    h['X-Lock-Token'] = serverLockToken;
+  }
+  return h;
+}
+
+async function docsApiFetch(url, opts = {}) {
+  const res = await fetch(url, {
+    ...opts,
+    headers: docsApiHeaders(opts.headers || {}),
+  });
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (!res.ok) {
+    throw new Error(data?.error || `SQLite API error (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+function updateDocsDbStateFromStats(stats) {
+  if (!stats) return;
+  docsDbState.status = stats.ok ? 'ok' : 'error';
+  docsDbState.encryptedAtRest = Boolean(stats.encryptedAtRest);
+  docsDbState.activeDocs = Number(stats.activeDocs || 0);
+  docsDbState.revisions = Number(stats.revisions || 0);
+  docsDbState.lastError = '';
+}
+
+async function syncClientDocsWithSqlite({ quiet = true } = {}) {
+  if (!STORE || docsDbState.syncing) return;
+  docsDbState.syncing = true;
+  try {
+    const localDocs = Array.isArray(STORE.clientDocs) ? STORE.clientDocs : [];
+    const res = await docsApiFetch('/api/docs/sync-bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ docs: localDocs }),
+    });
+    updateDocsDbStateFromStats(res.stats);
+    docsDbState.initialSynced = true;
+    if (Array.isArray(res.docs) && res.docs.length) {
+      STORE.clientDocs = res.docs;
+      persistLocal({ triggerAutoSync: false });
+    }
+    if (!quiet) toast(`SQLite synced (${res.docs?.length || 0} docs protected)`);
+    if (currentView === 'docs') renderDocsView();
+  } catch (err) {
+    docsDbState.status = 'warn';
+    docsDbState.initialSynced = true;
+    docsDbState.lastError = String(err?.message || 'SQLite unavailable');
+    if (!quiet) toast(`SQLite sync warning: ${docsDbState.lastError}`);
+  } finally {
+    docsDbState.syncing = false;
+  }
+}
+
+async function pushDocToSqlite(doc, revisionNote = 'Saved') {
+  if (!doc || !doc.id) return;
+  try {
+    const res = await docsApiFetch('/api/docs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...doc, revisionNote }),
+    });
+    updateDocsDbStateFromStats(res.stats);
+    const pill = document.querySelector('.doc-db-pill');
+    if (pill) {
+      pill.className = `doc-db-pill ${docsDbState.status === 'ok' ? 'is-ok' : 'is-error'}`;
+      pill.textContent = docsDbState.encryptedAtRest ? 'SQLite Encrypted' : 'SQLite Protected';
+    }
+  } catch (err) {
+    docsDbState.status = 'warn';
+    docsDbState.lastError = String(err?.message || 'Write failed');
+    toast(`SQLite save refused: ${docsDbState.lastError}`);
+  }
+}
+
+async function softDeleteDocInSqlite(id) {
+  if (!id) return;
+  try {
+    const res = await docsApiFetch(`/api/docs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    updateDocsDbStateFromStats(res.stats);
+  } catch {}
+}
+
+async function restoreDocInSqlite(id) {
+  if (!id) return;
+  try {
+    const res = await docsApiFetch(`/api/docs/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+    updateDocsDbStateFromStats(res.stats);
+  } catch {}
+}
+
+async function verifyDocsSqliteIntegrity() {
+  try {
+    const res = await docsApiFetch('/api/docs/integrity');
+    if (res.ok) {
+      docsDbState.status = 'ok';
+      docsDbState.encryptedAtRest = Boolean(res.encryptedAtRest);
+      showNotice(
+        `SQLite integrity check passed: ${res.checkedDocs} document(s) verified with zero tampering.\n\nStorage engine: SQLite (WAL)\nEncryption at rest: ${res.encryptedAtRest ? 'AES-256-GCM active' : 'Optional — set DOCS_DB_ENCRYPTION_KEY in Settings > Secrets for AES-256-GCM encryption at rest.'}`,
+        'SQLite Integrity Verified'
+      );
+    } else {
+      docsDbState.status = 'error';
+      const list = (res.tamperedDocs || []).map((t) => `• ${t.title}: ${t.reason}`).join('\n');
+      showNotice(`SQLite detected integrity issues:\n${list || res.sqliteIntegrity}`, 'Integrity Alert');
+    }
+    if (currentView === 'docs') renderDocsView();
+  } catch (err) {
+    docsDbState.status = 'warn';
+    showNotice(String(err?.message || 'Could not reach SQLite integrity endpoint.'), 'SQLite Check');
+  }
+}
+
+function closeDocRevisionsModal() {
+  const el = document.getElementById('docRevisionsOverlay');
+  if (el) el.remove();
+}
+
+async function openDocRevisionsModal(docId) {
+  if (!docId) return;
+  closeDocRevisionsModal();
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay open';
+  overlay.id = 'docRevisionsOverlay';
+  overlay.onclick = (e) => { if (e.target === overlay) closeDocRevisionsModal(); };
+  overlay.innerHTML = `<div class="modal">
+    <div class="modal-head"><div><div class="modal-id">SQLITE HISTORY</div><div class="modal-title">Document Revisions</div></div><button type="button" class="close-btn" onclick="closeDocRevisionsModal()">×</button></div>
+    <div id="docRevBody" class="ov-meta-text" style="padding:12px 0">Loading snapshots from SQLite…</div>
+    <div class="modal-actions"><button type="button" class="btn-cancel" onclick="closeDocRevisionsModal()">Close</button></div>
+  </div>`;
+  document.body.appendChild(overlay);
+  try {
+    const res = await docsApiFetch(`/api/docs/${encodeURIComponent(docId)}/revisions`);
+    const body = document.getElementById('docRevBody');
+    if (!body) return;
+    const revs = Array.isArray(res.revisions) ? res.revisions : [];
+    if (!revs.length) {
+      body.innerHTML = `<div class="git-empty-state">No previous snapshots yet. Every save automatically keeps a tamper-checked revision inside SQLite.</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="doc-rev-list">${revs.map((r) => `
+      <div class="doc-rev-row">
+        <div class="doc-rev-meta">
+          <div class="doc-rev-title">${esc(r.title)}</div>
+          <div class="ov-meta-text mono">${esc(new Date(r.savedAt).toLocaleString())} · ${esc(r.note)} · #${esc(r.hashShort)}${r.encrypted ? ' · AES-256' : ''}</div>
+        </div>
+        <button type="button" class="dv-btn" ${r.canDecrypt ? '' : 'disabled'} onclick="restoreDocRevision('${esc(docId)}','${esc(r.revId)}')">Restore</button>
+      </div>`).join('')}</div>`;
+  } catch (err) {
+    const body = document.getElementById('docRevBody');
+    if (body) body.textContent = String(err?.message || 'Unable to load revisions.');
+  }
+}
+
+async function restoreDocRevision(docId, revId) {
+  try {
+    const res = await docsApiFetch(`/api/docs/${encodeURIComponent(docId)}/revisions/${encodeURIComponent(revId)}/restore`, { method: 'POST' });
+    if (res.doc) {
+      const idx = (STORE.clientDocs || []).findIndex((d) => d.id === res.doc.id);
+      if (idx >= 0) STORE.clientDocs[idx] = res.doc;
+      else STORE.clientDocs.unshift(res.doc);
+      activeDocId = res.doc.id;
+      docDirty = false;
+      persistLocal({ triggerAutoSync: false });
+      updateDocsDbStateFromStats(res.stats);
+      closeDocRevisionsModal();
+      renderDocsView();
+      toast(`Restored snapshot of "${res.doc.title}"`);
+    }
+  } catch (err) {
+    toast(`Restore failed: ${err?.message || 'Unknown error'}`);
+  }
+}
+
+// Ensure theme preset, Lite Mode, filters drawer, quick commands bar, sidebar groups, and module state sync immediately on load
 try {
+  loadSideGroupState();
+  applySideGroupState();
   const initSt = loadStyle();
   applyThemeAttributes(initSt.theme, initSt.mode);
   syncThemeControlsUI(initSt.theme, initSt.mode);

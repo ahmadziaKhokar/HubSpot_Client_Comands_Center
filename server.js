@@ -6,10 +6,12 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import './public/help-manual.js';
+import { createDocsDb } from './docs-db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const HELP_MANUAL_DATA = globalThis.HELP_MANUAL_DATA;
+const docsDb = createDocsDb(__dirname);
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -2721,6 +2723,177 @@ app.get('/api/help-manual', (_req, res) => {
     suggestions: HELP_MANUAL_DATA.CONTEXT_SUGGESTIONS,
     entries: HELP_MANUAL_DATA.ENTRIES,
   });
+});
+
+app.get('/api/system/health', (_req, res) => {
+  const pubDir = path.join(__dirname, 'public');
+  const coreFiles = ['index.html', 'app.css', 'app.js', 'help-manual.js', 'sw.js', 'workspace-services.js', 'manifest.json'];
+  const missingFiles = coreFiles.filter((f) => !fs.existsSync(path.join(pubDir, f)));
+  const hsTokenCount = Object.keys(process.env).filter(
+    (k) => k.startsWith('HUBSPOT_TOKEN_') && String(process.env[k] || '').trim().length > 0
+  ).length;
+  res.json({
+    ok: missingFiles.length === 0,
+    checkedAt: new Date().toISOString(),
+    uptimeSec: Math.floor(process.uptime()),
+    gemini: {
+      configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+    },
+    firebaseConfig: {
+      present: fs.existsSync(FIREBASE_CONFIG_PATH),
+    },
+    appLock: {
+      passwordSet: Boolean(String(process.env.APP_LOCK_PASSWORD || '').trim()),
+      recoverySet: Boolean(String(process.env.APP_LOCK_RECOVERY_KEY || '').trim()),
+    },
+    bootstrap: {
+      grid: fs.existsSync(BOOTSTRAP_GRID_CSS_PATH),
+      utilities: fs.existsSync(BOOTSTRAP_UTIL_CSS_PATH),
+    },
+    helpManual: {
+      loaded: Boolean(HELP_MANUAL_DATA && Array.isArray(HELP_MANUAL_DATA.ENTRIES) && HELP_MANUAL_DATA.ENTRIES.length > 0),
+      count: Array.isArray(HELP_MANUAL_DATA?.ENTRIES) ? HELP_MANUAL_DATA.ENTRIES.length : 0,
+    },
+    hubspotCms: {
+      configuredClients: hsTokenCount,
+    },
+    staticAssets: {
+      ok: missingFiles.length === 0,
+      missing: missingFiles,
+    },
+    clientDocsDb: docsDb.getStats(),
+  });
+});
+
+// ================================================================
+// HARDENED SQLITE CLIENT DOCUMENTS API (Parameterized, Sanitized, Checksummed)
+// ================================================================
+
+function guardDocsRequest(req, res) {
+  if (!isSameOriginOrLoopback(req)) {
+    res.status(403).json({ error: 'Cross-origin document requests are blocked.' });
+    return false;
+  }
+  if (String(req.headers['x-requested-with'] || '') !== 'HubSpot-Commands-Center') {
+    res.status(403).json({ error: 'Missing required workspace header.' });
+    return false;
+  }
+  if (getServerLockHash()) {
+    const lockToken = String(req.headers['x-lock-token'] || '').trim();
+    if (!isValidLockSessionToken(lockToken)) {
+      res.status(401).json({ error: 'Workspace is locked. Unlock it to access client documents.' });
+      return false;
+    }
+  }
+  return true;
+}
+
+app.get('/api/docs', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const clientSlug = String(req.query.client || '').trim();
+    const includeDeleted = String(req.query.includeDeleted || '') === '1';
+    const docs = docsDb.listDocs({ clientSlug, includeDeleted });
+    return res.json({ ok: true, docs, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to read client documents from SQLite.' });
+  }
+});
+
+app.get('/api/docs/integrity', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    return res.json(docsDb.verifyIntegrity());
+  } catch {
+    return res.status(500).json({ ok: false, error: 'SQLite integrity check failed.' });
+  }
+});
+
+app.post('/api/docs/sync-bulk', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const result = docsDb.bulkSync(req.body?.docs);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    return res.json({ ...result, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'SQLite bulk sync failed.' });
+  }
+});
+
+app.get('/api/docs/:id', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const doc = docsDb.getDoc(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'Document not found.' });
+    return res.json({ ok: true, doc });
+  } catch {
+    return res.status(500).json({ error: 'Unable to load document from SQLite.' });
+  }
+});
+
+app.post('/api/docs', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const result = docsDb.upsertDoc(req.body || {}, { revisionNote: 'Saved' });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.status(result.created ? 201 : 200).json({ ok: true, doc: result.doc, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to save document to SQLite.' });
+  }
+});
+
+app.put('/api/docs/:id', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const result = docsDb.upsertDoc(req.body || {}, { idOverride: req.params.id, revisionNote: String(req.body?.revisionNote || 'Before edit') });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json({ ok: true, doc: result.doc, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to update document in SQLite.' });
+  }
+});
+
+app.delete('/api/docs/:id', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const permanent = String(req.query.permanent || '') === '1';
+    const result = permanent ? docsDb.hardDeleteDoc(req.params.id) : docsDb.softDeleteDoc(req.params.id);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json({ ...result, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to remove document from SQLite.' });
+  }
+});
+
+app.post('/api/docs/:id/restore', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const result = docsDb.restoreDoc(req.params.id);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json({ ...result, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to restore document from SQLite.' });
+  }
+});
+
+app.get('/api/docs/:id/revisions', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    return res.json({ ok: true, revisions: docsDb.listRevisions(req.params.id) });
+  } catch {
+    return res.status(500).json({ error: 'Unable to read document revisions from SQLite.' });
+  }
+});
+
+app.post('/api/docs/:id/revisions/:revId/restore', (req, res) => {
+  if (!guardDocsRequest(req, res)) return;
+  try {
+    const result = docsDb.restoreRevision(req.params.id, req.params.revId);
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json({ ...result, stats: docsDb.getStats() });
+  } catch {
+    return res.status(500).json({ error: 'Unable to restore revision.' });
+  }
 });
 
 app.get('/api/hubspot-cms/status', (req, res) => {
