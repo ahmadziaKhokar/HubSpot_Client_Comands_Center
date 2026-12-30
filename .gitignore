@@ -11,7 +11,10 @@ WORKSPACE_TRACKER.md
 opencode.json*
 tasks.json
 !dashboard/tasks.json
-
+# Firebase local applet config (keep locally, do not push to public repos)
+firebase-applet-config.json
+firebase-applet-config*.json
+!firebase-applet-config.example.json
 # HubSpot CLI credentials & folder links (NEVER commit)
 hubspot.config.yml
 **/.hscli/
@@ -20,6 +23,8 @@ hubspot.config.yml
 **/.hscli.account
 
 # Environment files & confidential client .env folder (NEVER commit)
+.env
+**/.env
 .env/*
 !.env/README.md
 !.env/.env.example

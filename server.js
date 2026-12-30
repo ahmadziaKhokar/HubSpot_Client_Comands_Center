@@ -780,22 +780,46 @@ app.get('/vendor/bootstrap-utilities.min.css', (_req, res) => {
   return res.status(404).send('bootstrap-utilities.min.css not found');
 });
 
+// Load Firebase Web Auth config from server environment variables first,
+// falling back to local git-ignored firebase-applet-config.json.
+function loadFirebaseAuthConfig() {
+  let fileCfg = {};
+  let hasFile = false;
+  if (fs.existsSync(FIREBASE_CONFIG_PATH)) {
+    try {
+      fileCfg = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8')) || {};
+      hasFile = true;
+    } catch {}
+  }
+  const merged = {
+    projectId: String(process.env.FIREBASE_PROJECT_ID || fileCfg.projectId || '').trim(),
+    appId: String(process.env.FIREBASE_APP_ID || fileCfg.appId || '').trim(),
+    apiKey: String(process.env.FIREBASE_API_KEY || fileCfg.apiKey || '').trim(),
+    authDomain: String(process.env.FIREBASE_AUTH_DOMAIN || fileCfg.authDomain || '').trim(),
+    storageBucket: String(process.env.FIREBASE_STORAGE_BUCKET || fileCfg.storageBucket || '').trim(),
+    messagingSenderId: String(process.env.FIREBASE_MESSAGING_SENDER_ID || fileCfg.messagingSenderId || '').trim(),
+  };
+  if (merged.projectId && merged.appId && merged.apiKey) {
+    const hasEnvOverride = Boolean(
+      process.env.FIREBASE_API_KEY || process.env.FIREBASE_PROJECT_ID || process.env.FIREBASE_APP_ID
+    );
+    return {
+      source: hasEnvOverride && !hasFile ? 'env' : (hasEnvOverride ? 'env+file' : 'file'),
+      config: merged,
+    };
+  }
+  return { source: 'none', config: null };
+}
+
 // Public Firebase Web Auth configuration (no server secrets)
 app.get('/api/auth-config', (_req, res) => {
   try {
-    if (!fs.existsSync(FIREBASE_CONFIG_PATH)) {
+    const loaded = loadFirebaseAuthConfig();
+    if (!loaded.config) {
       return res.status(503).json({ error: 'Google sign-in configuration not found.' });
     }
-    const raw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8'));
-    res.json({
-      projectId: raw.projectId,
-      appId: raw.appId,
-      apiKey: raw.apiKey,
-      authDomain: raw.authDomain,
-      storageBucket: raw.storageBucket,
-      messagingSenderId: raw.messagingSenderId,
-    });
-  } catch (err) {
+    res.json(loaded.config);
+  } catch {
     res.status(500).json({ error: 'Failed to read Google sign-in configuration.' });
   }
 });
@@ -2740,7 +2764,8 @@ app.get('/api/system/health', (_req, res) => {
       configured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
     },
     firebaseConfig: {
-      present: fs.existsSync(FIREBASE_CONFIG_PATH),
+      present: (() => { try { return Boolean(loadFirebaseAuthConfig().config); } catch { return false; } })(),
+      source: (() => { try { return loadFirebaseAuthConfig().source; } catch { return 'error'; } })(),
     },
     appLock: {
       passwordSet: Boolean(String(process.env.APP_LOCK_PASSWORD || '').trim()),
