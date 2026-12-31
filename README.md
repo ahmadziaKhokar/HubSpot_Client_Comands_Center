@@ -56,6 +56,15 @@ npm start
 
 Open **http://localhost:3000** in your browser.
 
+### One-click Auto-Start & Auto-Stop (optional)
+Because a web browser cannot launch a stopped Node.js server by itself, use the included launcher scripts on your computer to start the server, open the dashboard automatically, and **shut down the server a few seconds after you close the browser tab**:
+
+- **macOS / Linux:** run `./start-hub.sh` (or double-click it)
+- **Windows:** double-click `start-hub.bat`
+- **npm:** `npm run start:auto`
+
+Auto-shutdown only activates when `AUTO_SHUTDOWN=1` is set on localhost — hosted deployments and normal `npm start` stay running as usual. Page refreshes (`F5` / `Ctrl+R`) won't stop the server thanks to an 8-second grace period.
+
 ---
 
 ## Environment Variables

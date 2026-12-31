@@ -78,4 +78,6 @@ __pycache__/
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
+data/security-log.json
+data/security-log.json.tmp
 

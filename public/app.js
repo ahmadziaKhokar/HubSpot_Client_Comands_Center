@@ -191,21 +191,48 @@ let appLockConfig = {
   recoverySaltHex: '',
   recoveryHashHex: '',
   idleMinutes: 15,
-  hiddenMinutes: 5,
+  hiddenMinutes: 15,
   clearTokenOnLock: false,
   lockNotifyPrivacy: true,
+  sessionUnlocked: false,
+  lastActivityAt: 0,
+  lastUnlockedAt: 0,
 };
 let serverLockManaged = false;
 let serverRecoveryConfigured = false;
+let serverLockUnlocked = false;
 let pendingRecoveryKeyPlain = ''; // Held strictly in JS memory while modal is open
 let isAppLocked = false;
 let lastActivityAt = Date.now();
+let lastActivityPersistAt = 0;
+let lastServerTouchAt = 0;
 let tabHiddenAt = null;
 let lockWatchTimer = null;
 let priorityAlertTimer = null;
 let lockFailCount = 0;
 let lockCooldownUntil = 0;
 let lastLockedDesktopSig = '';
+
+// Dashboard Firewall & Suspicious Activity Monitor state (loaded from /api/security/status)
+let fwMonitorState = {
+  loaded: false,
+  loading: false,
+  error: '',
+  filter: 'all',
+  config: {
+    enabled: true,
+    autoBlockEnabled: true,
+    blockScanners: true,
+    inspectPayloads: true,
+    rateLimitPerMin: 180,
+    autoBlockThreshold: 5,
+    autoBlockMinutes: 15,
+  },
+  stats: { blockedCount: 0, flaggedCount: 0, totalEvents: 0, activeBlocks: 0, flaggedInLog: 0, startedAt: '' },
+  blockedIps: [],
+  events: [],
+  selfCheckResults: null,
+};
 
 // ---------------------------------------------------------------- utilities
 
@@ -291,16 +318,84 @@ function loadAppLockConfig() {
       recoverySaltHex: String(p.recoverySaltHex || ''),
       recoveryHashHex: String(p.recoveryHashHex || ''),
       idleMinutes: Math.max(0, Number(p.idleMinutes ?? 15) || 0),
-      hiddenMinutes: Math.max(0, Number(p.hiddenMinutes ?? 5) || 0),
+      hiddenMinutes: Math.max(0, Number(p.hiddenMinutes ?? 15) || 0),
       clearTokenOnLock: Boolean(p.clearTokenOnLock),
       lockNotifyPrivacy: p.lockNotifyPrivacy !== false,
+      sessionUnlocked: Boolean(p.sessionUnlocked),
+      lastActivityAt: Math.max(0, Number(p.lastActivityAt || 0) || 0),
+      lastUnlockedAt: Math.max(0, Number(p.lastUnlockedAt || 0) || 0),
     };
+    if (appLockConfig.lastActivityAt > 0) {
+      lastActivityAt = appLockConfig.lastActivityAt;
+    }
   } catch {}
 }
 
 function saveAppLockConfig() {
   try {
     localStorage.setItem(APP_LOCK_KEY, JSON.stringify(appLockConfig));
+  } catch {}
+}
+
+function persistLockActivity(force = false) {
+  const now = Date.now();
+  if (!isAppLocked && (force || now - lastActivityPersistAt >= 10000)) {
+    lastActivityPersistAt = now;
+    appLockConfig.lastActivityAt = lastActivityAt || now;
+    saveAppLockConfig();
+  }
+  if (serverLockManaged && !isAppLocked && (force || now - lastServerTouchAt >= 60000)) {
+    lastServerTouchAt = now;
+    const headers = { 'Content-Type': 'application/json' };
+    if (typeof serverLockToken === 'string' && serverLockToken) headers['X-Lock-Token'] = serverLockToken;
+    fetch('/api/lock/touch', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify({ idleMinutes: appLockConfig.idleMinutes }),
+    }).catch(() => {});
+  }
+}
+
+function canStayUnlockedOnRefresh() {
+  if (!isLockActive()) return true;
+  if (serverLockManaged) {
+    return Boolean(serverLockUnlocked);
+  }
+  if (!appLockConfig.sessionUnlocked) return false;
+  const idleMin = Math.max(0, Number(appLockConfig.idleMinutes ?? 15) || 0);
+  if (idleMin === 0) return true;
+  const lastSeen = Math.max(appLockConfig.lastActivityAt || 0, appLockConfig.lastUnlockedAt || 0);
+  if (!lastSeen) return false;
+  return (Date.now() - lastSeen) < idleMin * 60 * 1000;
+}
+
+function markWorkspaceUnlockedNow() {
+  const now = Date.now();
+  isAppLocked = false;
+  lastActivityAt = now;
+  lastActivityPersistAt = now;
+  tabHiddenAt = null;
+  appLockConfig.sessionUnlocked = true;
+  appLockConfig.lastActivityAt = now;
+  appLockConfig.lastUnlockedAt = now;
+  saveAppLockConfig();
+}
+
+function reportFirewallEvent(category, severity, action, summary, route = '') {
+  try {
+    fetch('/api/security/events/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        category,
+        severity,
+        action,
+        summary,
+        route: route || `/${typeof currentView !== 'undefined' ? currentView : 'workspace'}`,
+      }),
+    }).catch(() => {});
   } catch {}
 }
 
@@ -350,6 +445,16 @@ function syncLockButtonUI() {
 function lockWorkspace(reason = 'manual') {
   if (!isLockActive()) return;
   isAppLocked = true;
+  serverLockUnlocked = false;
+  appLockConfig.sessionUnlocked = false;
+  saveAppLockConfig();
+  if (serverLockManaged && reason !== 'startup') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (typeof serverLockToken === 'string' && serverLockToken) headers['X-Lock-Token'] = serverLockToken;
+    fetch('/api/lock/logout', { method: 'POST', headers, credentials: 'same-origin' }).catch(() => {});
+  } else if (!serverLockManaged && reason !== 'startup') {
+    reportFirewallEvent('lock_locked', 'info', 'logged', `Workspace locked (${reason})`);
+  }
   if (typeof serverLockToken !== 'undefined') serverLockToken = '';
   if (typeof closeQuickTerminal === 'function') closeQuickTerminal();
   if (appLockConfig.clearTokenOnLock && window.HubServices?.clearAccessToken) {
@@ -410,7 +515,8 @@ async function submitUnlockPassword() {
       const resp = await fetch('/api/lock/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        credentials: 'same-origin',
+        body: JSON.stringify({ password, idleMinutes: appLockConfig.idleMinutes }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
@@ -419,6 +525,7 @@ async function submitUnlockPassword() {
         return;
       }
       serverLockToken = String(data.lockToken || '');
+      serverLockUnlocked = true;
       ok = true;
     } else if (appLockConfig.enabled) {
       const salt = hexToBytes(appLockConfig.saltHex);
@@ -431,10 +538,14 @@ async function submitUnlockPassword() {
       if (lockFailCount >= 5) {
         lockCooldownUntil = Date.now() + 15000;
         lockFailCount = 0;
+        reportFirewallEvent('lock_lockout', 'high', 'flagged', '5 consecutive failed local unlock attempts — 15s lockout triggered');
         if (errEl) { errEl.hidden = false; errEl.textContent = 'Too many failed attempts. Wait 15s and try again.'; }
-      } else if (errEl) {
-        errEl.hidden = false;
-        errEl.textContent = 'Incorrect password.';
+      } else {
+        reportFirewallEvent('lock_failed', 'medium', 'flagged', `Failed local workspace password attempt (${lockFailCount}/5)`);
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = 'Incorrect password.';
+        }
       }
       if (pwEl) { pwEl.value = ''; pwEl.focus(); }
       return;
@@ -442,9 +553,10 @@ async function submitUnlockPassword() {
 
     lockFailCount = 0;
     lockCooldownUntil = 0;
-    isAppLocked = false;
-    lastActivityAt = Date.now();
-    tabHiddenAt = null;
+    if (!serverLockManaged) {
+      reportFirewallEvent('lock_unlocked', 'info', 'allowed', 'Workspace unlocked (local password verified)');
+    }
+    markWorkspaceUnlockedNow();
     if (pwEl) pwEl.value = '';
     const lockEl = document.getElementById('appLockOverlay');
     if (lockEl) lockEl.hidden = true;
@@ -636,7 +748,8 @@ async function submitLockRecovery() {
       const resp = await fetch('/api/lock/recover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recoveryKey, newPassword: pw1 }),
+        credentials: 'same-origin',
+        body: JSON.stringify({ recoveryKey, newPassword: pw1, idleMinutes: appLockConfig.idleMinutes }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data.ok) {
@@ -644,12 +757,11 @@ async function submitLockRecovery() {
         return;
       }
       serverLockToken = String(data.lockToken || '');
+      serverLockUnlocked = true;
       lockFailCount = 0;
       lockCooldownUntil = 0;
       closeLockRecoveryPanel();
-      isAppLocked = false;
-      lastActivityAt = Date.now();
-      tabHiddenAt = null;
+      markWorkspaceUnlockedNow();
       const lockEl = document.getElementById('appLockOverlay');
       if (lockEl) lockEl.hidden = true;
       const connected = Boolean(window.HubServices?.getAccessToken());
@@ -675,10 +787,14 @@ async function submitLockRecovery() {
       if (lockFailCount >= 5) {
         lockCooldownUntil = Date.now() + 15000;
         lockFailCount = 0;
+        reportFirewallEvent('recovery_failed', 'high', 'flagged', '5 failed local recovery key attempts — 15s lockout triggered');
         if (errEl) { errEl.hidden = false; errEl.textContent = 'Too many failed attempts. Wait 15s and try again.'; }
-      } else if (errEl) {
-        errEl.hidden = false;
-        errEl.textContent = 'Invalid recovery key.';
+      } else {
+        reportFirewallEvent('recovery_failed', 'high', 'flagged', 'Invalid local recovery key attempt flagged');
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = 'Invalid recovery key.';
+        }
       }
       return;
     }
@@ -690,14 +806,12 @@ async function submitLockRecovery() {
     appLockConfig.saltHex = bytesToHex(newSalt);
     appLockConfig.hashHex = newPwHash;
     const rotatedKey = await generateAndStoreLocalRecoveryKey();
-    saveAppLockConfig();
+    reportFirewallEvent('recovery_used', 'medium', 'flagged', 'Local lock password reset via recovery key');
 
     lockFailCount = 0;
     lockCooldownUntil = 0;
     closeLockRecoveryPanel();
-    isAppLocked = false;
-    lastActivityAt = Date.now();
-    tabHiddenAt = null;
+    markWorkspaceUnlockedNow();
     const lockEl = document.getElementById('appLockOverlay');
     if (lockEl) lockEl.hidden = true;
     const connected = Boolean(window.HubServices?.getAccessToken());
@@ -815,21 +929,35 @@ function removeAppLockPassword() {
 function updateAppLockOption(key, val) {
   appLockConfig[key] = val;
   saveAppLockConfig();
+  if (key === 'idleMinutes' && serverLockManaged && !isAppLocked) {
+    persistLockActivity(true);
+  }
   toast('Security setting saved');
 }
 
 function startSessionLockMonitors() {
   const markActive = () => {
-    if (!isAppLocked) lastActivityAt = Date.now();
+    if (!isAppLocked) {
+      lastActivityAt = Date.now();
+      persistLockActivity(false);
+    }
   };
   ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'].forEach((ev) => {
     document.addEventListener(ev, markActive, { passive: true });
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (!isAppLocked) persistLockActivity(true);
+  });
+  window.addEventListener('beforeunload', () => {
+    if (!isAppLocked) persistLockActivity(true);
   });
 
   document.addEventListener('visibilitychange', () => {
     if (!isLockActive()) return;
     if (document.hidden) {
       tabHiddenAt = Date.now();
+      if (!isAppLocked) persistLockActivity(true);
     } else if (tabHiddenAt !== null) {
       const elapsedMin = (Date.now() - tabHiddenAt) / 60000;
       tabHiddenAt = null;
@@ -837,6 +965,8 @@ function startSessionLockMonitors() {
         lockWorkspace('hidden');
       } else if (!isAppLocked && appLockConfig.idleMinutes > 0 && ((Date.now() - lastActivityAt) / 60000) >= appLockConfig.idleMinutes) {
         lockWorkspace('idle');
+      } else if (!isAppLocked) {
+        persistLockActivity(true);
       }
       refreshPriorityLockAndAuthAlerts({ notifyDesktop: true });
     }
@@ -938,17 +1068,319 @@ function refreshPriorityLockAndAuthAlerts({ notifyDesktop = false } = {}) {
 
 async function checkServerLockStatus() {
   try {
-    const res = await fetch('/api/lock/status');
+    const res = await fetch('/api/lock/status', { credentials: 'same-origin' });
     if (res.ok) {
       const data = await res.json();
       serverLockManaged = Boolean(data.serverManaged);
       serverRecoveryConfigured = Boolean(data.recoveryConfigured);
+      serverLockUnlocked = Boolean(data.unlocked);
+      if (serverLockUnlocked && typeof data.idleMinutes === 'number' && data.idleMinutes >= 0) {
+        appLockConfig.idleMinutes = data.idleMinutes;
+        saveAppLockConfig();
+      }
     }
   } catch {
     serverLockManaged = false;
     serverRecoveryConfigured = false;
+    serverLockUnlocked = false;
   }
   syncLockButtonUI();
+}
+
+function getSecurityAdminHeaders() {
+  const h = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'HubSpot-Commands-Center',
+  };
+  if (typeof serverLockToken === 'string' && serverLockToken) {
+    h['X-Lock-Token'] = serverLockToken;
+  }
+  return h;
+}
+
+async function fetchFirewallStatus({ rerender = false } = {}) {
+  if (fwMonitorState.loading) return;
+  fwMonitorState.loading = true;
+  fwMonitorState.error = '';
+  try {
+    const res = await fetch('/api/security/status', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('Unable to load firewall status.');
+    const data = await res.json();
+    fwMonitorState.config = { ...fwMonitorState.config, ...(data.config || {}) };
+    fwMonitorState.stats = { ...fwMonitorState.stats, ...(data.stats || {}) };
+    fwMonitorState.blockedIps = Array.isArray(data.blockedIps) ? data.blockedIps : [];
+    fwMonitorState.events = Array.isArray(data.events) ? data.events : [];
+    fwMonitorState.loaded = true;
+  } catch (err) {
+    fwMonitorState.error = err?.message || 'Unable to load firewall status.';
+  } finally {
+    fwMonitorState.loading = false;
+  }
+  if (rerender && currentView === 'settings') {
+    const host = document.getElementById('fwMonitorHost');
+    if (host) host.innerHTML = renderFirewallMonitorInnerHtml();
+  }
+}
+
+async function updateFirewallConfig(patch) {
+  try {
+    const res = await fetch('/api/security/config', {
+      method: 'POST',
+      headers: getSecurityAdminHeaders(),
+      credentials: 'same-origin',
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Could not update firewall settings');
+      return;
+    }
+    fwMonitorState.config = { ...fwMonitorState.config, ...(data.config || {}) };
+    toast('Firewall settings updated');
+    await fetchFirewallStatus({ rerender: true });
+  } catch {
+    toast('Failed to reach firewall API');
+  }
+}
+
+function setFirewallFilter(f) {
+  fwMonitorState.filter = f || 'all';
+  const host = document.getElementById('fwMonitorHost');
+  if (host) host.innerHTML = renderFirewallMonitorInnerHtml();
+}
+
+async function runFirewallSelfCheck() {
+  try {
+    const res = await fetch('/api/security/self-check', {
+      method: 'POST',
+      headers: getSecurityAdminHeaders(),
+      credentials: 'same-origin',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Self-check failed');
+      return;
+    }
+    fwMonitorState.selfCheckResults = Array.isArray(data.checks) ? data.checks : [];
+    toast(`Self-check complete: ${fwMonitorState.selfCheckResults.filter((c) => c.ok).length}/${fwMonitorState.selfCheckResults.length} active`);
+    await fetchFirewallStatus({ rerender: true });
+  } catch {
+    toast('Could not run security self-check');
+  }
+}
+
+async function clearFirewallEvents() {
+  try {
+    const res = await fetch('/api/security/events/clear', {
+      method: 'POST',
+      headers: getSecurityAdminHeaders(),
+      credentials: 'same-origin',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Could not clear security log');
+      return;
+    }
+    toast('Firewall event log cleared');
+    await fetchFirewallStatus({ rerender: true });
+  } catch {
+    toast('Failed to clear firewall log');
+  }
+}
+
+async function addFirewallBlockedIp() {
+  const ipEl = document.getElementById('fwBlockIpInput');
+  const reasonEl = document.getElementById('fwBlockReasonInput');
+  const ip = String(ipEl?.value || '').trim();
+  const reason = String(reasonEl?.value || 'Manually blocked from Settings').trim();
+  if (!ip) {
+    toast('Enter an IP address to block');
+    return;
+  }
+  try {
+    const res = await fetch('/api/security/blocklist/add', {
+      method: 'POST',
+      headers: getSecurityAdminHeaders(),
+      credentials: 'same-origin',
+      body: JSON.stringify({ ip, reason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Could not block IP');
+      return;
+    }
+    if (ipEl) ipEl.value = '';
+    if (reasonEl) reasonEl.value = '';
+    toast(`Blocked ${ip}`);
+    await fetchFirewallStatus({ rerender: true });
+  } catch {
+    toast('Failed to block IP');
+  }
+}
+
+async function removeFirewallBlockedIp(ip) {
+  try {
+    const res = await fetch('/api/security/blocklist/remove', {
+      method: 'POST',
+      headers: getSecurityAdminHeaders(),
+      credentials: 'same-origin',
+      body: JSON.stringify({ ip }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      toast(data.error || 'Could not unblock IP');
+      return;
+    }
+    toast(`Unblocked ${ip}`);
+    await fetchFirewallStatus({ rerender: true });
+  } catch {
+    toast('Failed to unblock IP');
+  }
+}
+
+function exportFirewallLogJson() {
+  const payload = JSON.stringify({
+    exportedAt: new Date().toISOString(),
+    config: fwMonitorState.config,
+    stats: fwMonitorState.stats,
+    blockedIps: fwMonitorState.blockedIps,
+    events: fwMonitorState.events,
+  }, null, 2);
+  const blob = new Blob([payload], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `firewall-log-${todayStr()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('Firewall log exported');
+}
+
+function renderFirewallMonitorInnerHtml() {
+  const cfg = fwMonitorState.config;
+  const st = fwMonitorState.stats;
+  const filter = fwMonitorState.filter || 'all';
+  const filteredEvents = fwMonitorState.events.filter((ev) => {
+    if (filter === 'flagged') return ev.action === 'flagged' || ev.severity === 'high' || ev.severity === 'critical';
+    if (filter === 'blocked') return ev.action === 'blocked';
+    if (filter === 'auth') return /lock|recovery/.test(ev.category || '');
+    if (filter === 'secrets') return /secret|unsafe_url/.test(ev.category || '');
+    return true;
+  });
+
+  const selfCheckHtml = Array.isArray(fwMonitorState.selfCheckResults)
+    ? `<div class="policy-card" style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <b>Latest Security Self-Check</b>
+          <button type="button" class="dv-btn" onclick="fwMonitorState.selfCheckResults=null;document.getElementById('fwMonitorHost').innerHTML=renderFirewallMonitorInnerHtml()">Dismiss</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;font-size:12px">
+          ${fwMonitorState.selfCheckResults.map((c) => `<div><b style="color:${c.ok ? 'var(--ok)' : 'var(--warn)'}">${c.ok ? 'ACTIVE' : 'OFF'}</b> · ${esc(c.name)} <span style="color:var(--muted)">— ${esc(c.detail)}</span></div>`).join('')}
+        </div>
+      </div>`
+    : '';
+
+  return `
+    <div class="fw-kpi-grid tabular-nums">
+      <div class="fw-kpi">
+        <span class="fw-kpi-lbl">Firewall Status</span>
+        <span class="fw-kpi-val ${cfg.enabled ? 'is-ok' : 'is-warn'}">${cfg.enabled ? 'Active' : 'Paused'}</span>
+      </div>
+      <div class="fw-kpi">
+        <span class="fw-kpi-lbl">Logged Events</span>
+        <span class="fw-kpi-val">${Number(st.totalEvents || 0)}</span>
+      </div>
+      <div class="fw-kpi">
+        <span class="fw-kpi-lbl">Flagged Suspicious</span>
+        <span class="fw-kpi-val ${(st.flaggedInLog || 0) > 0 ? 'is-warn' : ''}">${Number(st.flaggedInLog || 0)}</span>
+      </div>
+      <div class="fw-kpi">
+        <span class="fw-kpi-lbl">Blocked / Quarantined</span>
+        <span class="fw-kpi-val ${(st.activeBlocks || st.blockedCount) > 0 ? 'is-danger' : ''}">${Number(st.blockedCount || 0)} / ${Number(st.activeBlocks || 0)}</span>
+      </div>
+    </div>
+
+    ${fwMonitorState.error ? `<div class="action-help-bar" style="color:var(--danger);margin-bottom:10px">${esc(fwMonitorState.error)}</div>` : ''}
+    ${selfCheckHtml}
+
+    <div class="fw-controls-grid">
+      <div class="policy-card">
+        <b>Active Protection Rules</b>
+        <div class="fw-toggles" style="margin-top:8px">
+          <label class="ev-check-label" style="font-size:12.5px">
+            <input type="checkbox" ${cfg.enabled ? 'checked' : ''} onchange="updateFirewallConfig({enabled:this.checked})">
+            Enable Firewall Middleware on all API routes
+          </label>
+          <label class="ev-check-label" style="font-size:12.5px">
+            <input type="checkbox" ${cfg.inspectPayloads ? 'checked' : ''} onchange="updateFirewallConfig({inspectPayloads:this.checked})">
+            Inspect URLs &amp; payloads for traversal, XSS &amp; injection probes
+          </label>
+          <label class="ev-check-label" style="font-size:12.5px">
+            <input type="checkbox" ${cfg.blockScanners ? 'checked' : ''} onchange="updateFirewallConfig({blockScanners:this.checked})">
+            Block automated vulnerability scanner user-agents
+          </label>
+          <label class="ev-check-label" style="font-size:12.5px">
+            <input type="checkbox" ${cfg.autoBlockEnabled ? 'checked' : ''} onchange="updateFirewallConfig({autoBlockEnabled:this.checked})">
+            Auto-quarantine repeat offenders (never locks out localhost)
+          </label>
+        </div>
+      </div>
+
+      <div class="policy-card">
+        <b>Thresholds &amp; Rate Limits</b>
+        <div class="form-two" style="margin-top:8px">
+          <div class="form-row">
+            <label>API rate limit / min</label>
+            <select class="s-select" style="width:100%" onchange="updateFirewallConfig({rateLimitPerMin:Number(this.value)})">
+              ${[60, 120, 180, 300, 600].map((v) => `<option value="${v}" ${Number(cfg.rateLimitPerMin) === v ? 'selected' : ''}>${v} requests / min</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>Auto-block threshold</label>
+            <select class="s-select" style="width:100%" onchange="updateFirewallConfig({autoBlockThreshold:Number(this.value)})">
+              ${[3, 5, 8, 12].map((v) => `<option value="${v}" ${Number(cfg.autoBlockThreshold) === v ? 'selected' : ''}>${v} flagged hits</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="form-row" style="margin-bottom:6px">
+          <label>Auto-block duration</label>
+          <select class="s-select" style="width:100%" onchange="updateFirewallConfig({autoBlockMinutes:Number(this.value)})">
+            ${[5, 15, 30, 60].map((v) => `<option value="${v}" ${Number(cfg.autoBlockMinutes) === v ? 'selected' : ''}>${v} minutes</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+          <input type="text" class="s-input" id="fwBlockIpInput" placeholder="Block IP (e.g. 203.0.113.10)" style="flex:1;min-width:150px">
+          <input type="text" class="s-input" id="fwBlockReasonInput" placeholder="Reason (optional)" style="flex:1;min-width:120px">
+          <button type="button" class="dv-btn danger" onclick="addFirewallBlockedIp()">Block IP</button>
+        </div>
+        ${fwMonitorState.blockedIps.length ? `<div class="fw-block-list">${fwMonitorState.blockedIps.map((b) => `<span class="fw-block-item"><span class="mono">${esc(b.ip)}</span> <span style="color:var(--muted)">(${b.manual ? 'Manual' : 'Auto'})</span> <button type="button" class="dv-btn" style="padding:2px 7px;font-size:11px" onclick="removeFirewallBlockedIp('${esc(b.ip)}')">Unblock</button></span>`).join('')}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="fw-toolbar">
+      <div class="seg-bar" role="group" aria-label="Filter security log">
+        ${[['all', 'All'], ['flagged', 'Flagged'], ['blocked', 'Blocked'], ['auth', 'Auth & Lock'], ['secrets', 'Secrets']].map(([k, lbl]) => `<button type="button" class="seg-btn ${filter === k ? 'active' : ''}" onclick="setFirewallFilter('${k}')">${lbl}</button>`).join('')}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="dv-btn" onclick="runFirewallSelfCheck()">Run Self-Check</button>
+        <button type="button" class="dv-btn" onclick="fetchFirewallStatus({rerender:true})">Refresh</button>
+        <button type="button" class="dv-btn" onclick="exportFirewallLogJson()">Export JSON</button>
+        <button type="button" class="dv-btn danger" onclick="clearFirewallEvents()">Clear Log</button>
+      </div>
+    </div>
+
+    <div class="fw-table-wrap">
+      ${filteredEvents.length ? `<table class="fw-table tabular-nums">
+        <thead><tr><th>Time</th><th>Severity</th><th>Action</th><th>Source / IP</th><th>Route</th><th>Details</th></tr></thead>
+        <tbody>${filteredEvents.slice(0, 60).map((ev) => `<tr>
+          <td class="mono" style="white-space:nowrap">${esc(relTime(ev.ts))}</td>
+          <td><span class="fw-sev is-${esc(ev.severity)}">${esc(ev.severity)}</span></td>
+          <td style="white-space:nowrap">${esc(ev.action)}</td>
+          <td class="mono" style="white-space:nowrap">${esc(ev.ip || 'local')}</td>
+          <td class="mono" style="white-space:nowrap">${esc(ev.route || ev.category || '')}</td>
+          <td>${esc(ev.summary || '')}</td>
+        </tr>`).join('')}</tbody>
+      </table>` : `<div class="fw-empty">${fwMonitorState.loaded ? 'No matching security events recorded — everything looks clean.' : 'Loading firewall event log...'}</div>`}
+    </div>`;
 }
 
 function todayStr() {
@@ -5393,6 +5825,7 @@ function renderOverview() {
 // ---------------------------------------------------------------- Board / List / Calendar / Gantt / Table
 
 function cardHtml(t) {
+  ensureTaskBoardStates();
   const pri = (t.priority || 'normal').toLowerCase();
   const note = (t.notes || '').trim();
   const blk = (t.blocker || '').trim();
@@ -5402,6 +5835,7 @@ function cardHtml(t) {
   const sub = getTaskSubtaskStats(t);
   const loggedMin = getTaskLoggedMinutes(t);
   const isTiming = STORE?.activeTimer?.taskId === t.id;
+  const isClassic = typeof STYLE === 'undefined' || STYLE.theme === 'classic';
 
   const isUrgent = pri === 'urgent';
   const isBlocked = Boolean(blk) || t.status === 'blocked';
@@ -5411,7 +5845,37 @@ function cardHtml(t) {
     ? '<span class="bs-alert-flag">Blocked</span>'
     : (isUrgent ? '<span class="bs-alert-flag">Urgent</span>' : '');
 
-  return `<div class="card${alertCls}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}${t.aiTouched ? ' ai-touched' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onmousedown="cardMouseDown(event,'${esc(t.id)}')" onkeydown="cardKey(event,'${esc(t.id)}')">
+  const flatSubs = isClassic ? mondayFlattenSubtasks(t.subtasks) : [];
+  const hasSubs = flatSubs.length > 0;
+  const subExpanded = isClassic && tkmExpandedTasks.has(t.id);
+  const pct = hasSubs ? Math.round((sub.done / Math.max(1, sub.total)) * 100) : 0;
+  const subLimitKey = `clsSub:${t.id}`;
+  const shownSubs = subExpanded ? flatSubs.slice(0, getListLimit(subLimitKey, PAGE_LIMIT_DEFAULT)) : [];
+
+  const checklistHtml = (isClassic && subExpanded) ? `<div class="cls-checklist" onclick="event.stopPropagation()">
+      <div class="cls-cl-head">
+        <span class="cls-cl-title">Checklist</span>
+        <span class="cls-cl-pct mono">${sub.done}/${sub.total} (${pct}%)</span>
+      </div>
+      <div class="cls-cl-bar"><span style="width:${pct}%"></span></div>
+      <div class="cls-cl-items">
+        ${shownSubs.map(({ sub: s, depth }) => {
+          const sDone = Boolean(s.done || s.status === 'done');
+          return `<div class="cls-cl-item${sDone ? ' is-done' : ''}" style="padding-left:${depth * 14}px">
+            <input type="checkbox" class="card-check" ${sDone ? 'checked' : ''} onchange="toggleSubtask('${esc(s.id)}','${esc(t.id)}')" aria-label="Toggle subtask ${esc(s.text)}">
+            <span class="cls-cl-text" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open subtask tree">${depth > 0 ? '↳ ' : ''}${esc(s.text)}</span>
+            <button type="button" class="cls-cl-del" onclick="deleteSubtask('${esc(s.id)}','${esc(t.id)}')" title="Delete subtask" aria-label="Delete subtask ${esc(s.text)}">×</button>
+          </div>`;
+        }).join('')}
+      </div>
+      ${renderLoadMoreBar(subLimitKey, shownSubs.length, flatSubs.length, 'renderBoard', { compact: true })}
+      <input type="text" class="cls-cl-input" id="clsSubAdd_${esc(t.id)}" placeholder="+ Add checklist item & press Enter…" onkeydown="tkmAddSubitemKey(event,'${esc(t.id)}',this,'clsSubAdd_')" aria-label="Add checklist item to ${esc(t.title)}">
+    </div>` : '';
+
+  const coverClass = isClassic ? ` cls-cover-pri-${esc(pri)}` : '';
+
+  return `<div class="card${isClassic ? ' is-trello-card' : ''}${alertCls}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}${t.aiTouched ? ' ai-touched' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onmousedown="cardMouseDown(event,'${esc(t.id)}')" onkeydown="cardKey(event,'${esc(t.id)}')">
+    ${isClassic ? `<div class="cls-card-accent${coverClass}" aria-hidden="true"></div>` : ''}
     <button class="card-del" onclick="event.stopPropagation();deleteTask('${esc(t.id)}')" title="Delete task" aria-label="Delete task">×</button>
     <div class="card-crumb" onclick="event.stopPropagation()">
       <label class="card-check-wrap" title="Select task for bulk action"><input type="checkbox" class="card-check" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect('${esc(t.id)}', event)"></label>
@@ -5431,9 +5895,13 @@ function cardHtml(t) {
       ${t.due ? `<span>·</span><span class="mono">${esc(shortDate(t.due))}</span>` : ''}
       ${t.sourceEmailId ? `<span>·</span><span>From email</span>` : ''}
     </div>
+    ${isClassic && hasSubs ? `<div class="cls-mini-prog" title="${sub.done} of ${sub.total} checklist items done"><span style="width:${pct}%"></span></div>` : ''}
     <div class="card-badges-extra">
       ${taskAiChipHtml(t)}
-      <button type="button" class="cb-chip cb-sub${sub.total > 0 && sub.done === sub.total ? ' done' : ''}" onclick="event.stopPropagation();focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open Waterfall Subtask Tree (W)">${sub.total > 0 ? `⑃ ${sub.done}/${sub.total}` : '⑃ Tree'}</button>
+      ${isClassic
+        ? `<button type="button" class="cb-chip cb-sub${sub.total > 0 && sub.done === sub.total ? ' done' : ''}${subExpanded ? ' is-open' : ''}" onclick="event.stopPropagation();tkmToggleTaskSubs('${esc(t.id)}','clsSubAdd_')" title="${subExpanded ? 'Hide inline checklist' : (hasSubs ? 'Show inline checklist' : 'Add checklist item')}" aria-expanded="${subExpanded}">${subExpanded ? '▾' : '▸'} ${hasSubs ? `${sub.done}/${sub.total}` : '+ Checklist'}</button>`
+        : `<button type="button" class="cb-chip cb-sub${sub.total > 0 && sub.done === sub.total ? ' done' : ''}" onclick="event.stopPropagation();focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open Waterfall Subtask Tree (W)">${sub.total > 0 ? `⑃ ${sub.done}/${sub.total}` : '⑃ Tree'}</button>`}
+      ${isClassic && hasSubs ? `<button type="button" class="cb-chip" onclick="event.stopPropagation();focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open Waterfall Subtask Tree (W)">Tree</button>` : ''}
       ${(() => {
         const assetN = getTaskAttachedAssets(t.id).length;
         return assetN > 0 ? `<button type="button" class="cb-chip cb-asset" onclick="event.stopPropagation();openDetail('${esc(t.id)}')" title="${assetN} attached file(s)/artifact(s)">📎 ${assetN}</button>` : '';
@@ -5441,6 +5909,7 @@ function cardHtml(t) {
       ${isTiming ? `<span class="cb-chip cb-time live" data-live-task="${esc(t.id)}" title="Timer running">● ${formatElapsedMs(Date.now() - Date.parse(STORE.activeTimer.startedAt))}</span>`
         : (loggedMin > 0 ? `<span class="cb-chip cb-time" title="Time logged">${esc(formatMinutes(loggedMin))}</span>` : '')}
     </div>
+    ${checklistHtml}
     <select class="card-move" onclick="event.stopPropagation()" onchange="moveTask('${esc(t.id)}',this.value)" aria-label="Change status for ${esc(t.title)}">${moveOpts}</select>
   </div>`;
 }
@@ -5967,17 +6436,351 @@ function renderMondayBoard(board, tasks, allCols, hiddenCount) {
   applyTopAreaCollapseUI();
 }
 
+// ---------------------------------------------------------------- Theme-Specific Task Manager Boards
+// classic -> Trello / Asana Kanban with inline checklist subtasks
+// plum    -> ClickUp / Notion rounded grouped list with tree-line subtask drawers
+// monday  -> Monday.com spreadsheet groups with full-cell status/priority bars
+// ocean   -> Linear / Jira issue tracker with SVG status rings, signal bars & sub-issues
+
+const TKM_EXPANDED_TASKS_KEY = 'hubTaskSubsExpandedV1';
+const CUP_COLLAPSED_GROUPS_KEY = 'hubClickupCollapsedGroupsV1';
+const LIN_COLLAPSED_GROUPS_KEY = 'hubLinearCollapsedGroupsV1';
+let tkmExpandedTasks = null;
+let cupCollapsedGroups = null;
+let linCollapsedGroups = null;
+
+function ensureTaskBoardStates() {
+  if (!tkmExpandedTasks) {
+    try { tkmExpandedTasks = new Set(JSON.parse(localStorage.getItem(TKM_EXPANDED_TASKS_KEY) || '[]')); }
+    catch { tkmExpandedTasks = new Set(); }
+  }
+  if (!cupCollapsedGroups) {
+    try { cupCollapsedGroups = new Set(JSON.parse(localStorage.getItem(CUP_COLLAPSED_GROUPS_KEY) || '[]')); }
+    catch { cupCollapsedGroups = new Set(); }
+  }
+  if (!linCollapsedGroups) {
+    try { linCollapsedGroups = new Set(JSON.parse(localStorage.getItem(LIN_COLLAPSED_GROUPS_KEY) || '[]')); }
+    catch { linCollapsedGroups = new Set(); }
+  }
+}
+
+function tkmToggleGroup(mode, colKey) {
+  ensureTaskBoardStates();
+  const set = mode === 'linear' ? linCollapsedGroups : cupCollapsedGroups;
+  const key = mode === 'linear' ? LIN_COLLAPSED_GROUPS_KEY : CUP_COLLAPSED_GROUPS_KEY;
+  if (set.has(colKey)) set.delete(colKey);
+  else set.add(colKey);
+  try { localStorage.setItem(key, JSON.stringify([...set])); } catch {}
+  renderBoard();
+}
+
+function tkmToggleTaskSubs(taskId, inputPrefix = 'tkmSubAdd_') {
+  ensureTaskBoardStates();
+  const opening = !tkmExpandedTasks.has(taskId);
+  if (opening) tkmExpandedTasks.add(taskId);
+  else tkmExpandedTasks.delete(taskId);
+  try { localStorage.setItem(TKM_EXPANDED_TASKS_KEY, JSON.stringify([...tkmExpandedTasks])); } catch {}
+  renderBoard();
+  if (opening) {
+    const task = findTask(taskId);
+    const hasSubs = Array.isArray(task?.subtasks) && task.subtasks.length > 0;
+    if (!hasSubs && inputPrefix) {
+      setTimeout(() => document.getElementById(`${inputPrefix}${taskId}`)?.focus(), 40);
+    }
+  }
+}
+
+function tkmAddSubitemKey(e, taskId, inputEl, inputPrefix = 'tkmSubAdd_') {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  e.stopPropagation();
+  const val = String(inputEl?.value || '').trim();
+  if (!val) return;
+  const added = addSubtask(null, val, taskId);
+  if (added) {
+    ensureTaskBoardStates();
+    tkmExpandedTasks.add(taskId);
+    try { localStorage.setItem(TKM_EXPANDED_TASKS_KEY, JSON.stringify([...tkmExpandedTasks])); } catch {}
+    renderBoard();
+    setTimeout(() => document.getElementById(`${inputPrefix}${taskId}`)?.focus(), 40);
+  }
+}
+
+function linearStatusIconSvg(status, color) {
+  const st = String(status || 'queue').toLowerCase();
+  const col = esc(color || statusColor(st));
+  if (st === 'done') {
+    return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="${col}"/><path d="M5 8.2l2 2 4-4.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+  if (st === 'blocked') {
+    return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="${col}" stroke-width="1.6"/><path d="M5.2 5.2l5.6 5.6" stroke="${col}" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+  }
+  if (st === 'progress' || st === 'in_progress') {
+    return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="${col}" stroke-width="1.6"/><path d="M8 2a6 6 0 0 1 0 12V2z" fill="${col}"/></svg>`;
+  }
+  if (st === 'review') {
+    return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="${col}" stroke-width="1.6"/><circle cx="8" cy="8" r="2.8" fill="${col}"/></svg>`;
+  }
+  if (st === 'next' || st === 'todo') {
+    return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="${col}" stroke-width="1.6"/></svg>`;
+  }
+  return `<svg class="lin-st-svg" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="${col}" stroke-width="1.5" stroke-dasharray="2.6 2.2"/></svg>`;
+}
+
+function linearPriorityBarsSvg(pri) {
+  const p = String(pri || 'normal').toLowerCase();
+  if (p === 'urgent') {
+    return `<svg class="lin-pri-svg pri-urgent" viewBox="0 0 14 14" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2.5" fill="currentColor"/><path d="M7 4v3.8M7 10v.4" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+  }
+  const bars = p === 'high' ? 3 : (p === 'normal' ? 2 : 1);
+  return `<svg class="lin-pri-svg pri-${esc(p)}" viewBox="0 0 14 14" aria-hidden="true">
+    <rect x="2" y="8" width="2.3" height="4" rx=".8" fill="currentColor" opacity="1"/>
+    <rect x="5.8" y="5" width="2.3" height="7" rx=".8" fill="currentColor" opacity="${bars >= 2 ? '1' : '0.28'}"/>
+    <rect x="9.6" y="2" width="2.3" height="10" rx=".8" fill="currentColor" opacity="${bars >= 3 ? '1' : '0.28'}"/>
+  </svg>`;
+}
+
+function renderClickupBoard(board, tasks, allCols, hiddenCount) {
+  ensureTaskBoardStates();
+  board.classList.add('is-stacked-board', 'is-clickup-list');
+  const groupsHtml = allCols.map((c) => {
+    const items = tasks.filter((t) => c.statuses.includes(t.status));
+    const isCustom = !!c.custom;
+    const gColor = colColor(c);
+    const isCollapsed = cupCollapsedGroups.has(c.key);
+    const scope = (activeClient === 'all' && isCustom && c.client && c.client !== 'all') ? ` <span class="col-scope">(${esc(c.client)})</span>` : '';
+    const grpLimitKey = `cup:${c.key}`;
+    const shownItems = items.slice(0, getListLimit(grpLimitKey, PAGE_LIMIT_DEFAULT));
+
+    const rowsHtml = items.length ? shownItems.map((t) => {
+      const pri = (t.priority || 'normal').toLowerCase();
+      const isSelected = selectedTaskIds.has(t.id);
+      const isFocused = focusedTaskId === t.id;
+      const isUrgent = pri === 'urgent';
+      const isBlocked = Boolean((t.blocker || '').trim()) || t.status === 'blocked';
+      const isHigh = pri === 'high';
+      const isDone = t.status === 'done';
+      const alertCls = (isUrgent || isBlocked) ? ' bs-alert-danger' : (isHigh ? ' bs-alert-warning' : '');
+      const alertFlag = isBlocked
+        ? '<span class="bs-alert-flag">Blocked</span>'
+        : (isUrgent ? '<span class="bs-alert-flag">Urgent</span>' : '');
+      const flatSubs = mondayFlattenSubtasks(t.subtasks);
+      const hasSubs = flatSubs.length > 0;
+      const doneSubs = flatSubs.filter((x) => x.sub.done || x.sub.status === 'done').length;
+      const isExpanded = tkmExpandedTasks.has(t.id);
+      const pct = hasSubs ? Math.round((doneSubs / flatSubs.length) * 100) : 0;
+      const subLimitKey = `cupSub:${t.id}`;
+      const shownSubs = isExpanded ? flatSubs.slice(0, getListLimit(subLimitKey, PAGE_LIMIT_DEFAULT)) : [];
+      const loggedMin = getTaskLoggedMinutes(t);
+
+      const subTreeHtml = isExpanded ? `<div class="cup-sub-tree" onclick="event.stopPropagation()">
+        ${shownSubs.map(({ sub, depth }, idx) => {
+          const sDone = Boolean(sub.done || sub.status === 'done');
+          const sPri = (sub.priority || 'normal').toLowerCase();
+          const sCol = statusColor(sub.status || (sDone ? 'done' : 'queue'));
+          return `<div class="cup-sub-row${sDone ? ' is-done' : ''}${idx === shownSubs.length - 1 ? ' is-last' : ''}" style="--cup-depth:${depth}">
+            <span class="cup-tree-elbow" aria-hidden="true"></span>
+            <button type="button" class="cup-circle-check sm${sDone ? ' is-checked' : ''}" style="--cup-st-col:${esc(sCol)}" onclick="toggleSubtask('${esc(sub.id)}','${esc(t.id)}')" aria-label="Toggle subtask ${esc(sub.text)}">${sDone ? '✓' : ''}</button>
+            <span class="cup-sub-title" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open subtask tree">${esc(sub.text)}</span>
+            <select class="cup-mini-status" style="color:${esc(sCol)}" onchange="setSubtaskStatus('${esc(sub.id)}',this.value,'${esc(t.id)}')" aria-label="Status for subtask ${esc(sub.text)}">${buildStatusOptionsHtml(sub.status || (sDone ? 'done' : 'queue'))}</select>
+            <span class="cup-pri-dot-lbl pri-${esc(sPri)}">${esc(sPri)}</span>
+            <span class="cup-date mono">${sub.due ? esc(shortDate(sub.due)) : '—'}</span>
+            <button type="button" class="cup-row-del" onclick="deleteSubtask('${esc(sub.id)}','${esc(t.id)}')" title="Delete subtask" aria-label="Delete subtask ${esc(sub.text)}">×</button>
+          </div>`;
+        }).join('')}
+        ${renderLoadMoreBar(subLimitKey, shownSubs.length, flatSubs.length, 'renderBoard', { compact: true })}
+        <div class="cup-sub-add-row">
+          <span class="cup-tree-elbow" aria-hidden="true"></span>
+          <input type="text" class="cup-sub-add-input" id="cupSubAdd_${esc(t.id)}" placeholder="+ Add nested subtask & press Enter…" onkeydown="tkmAddSubitemKey(event,'${esc(t.id)}',this,'cupSubAdd_')" aria-label="Add subtask to ${esc(t.title)}">
+        </div>
+      </div>` : '';
+
+      return `<div class="cup-task-card${alertCls}${isDone ? ' is-done' : ''}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onkeydown="cardKey(event,'${esc(t.id)}')">
+        <div class="cup-task-row" onclick="if(event.target.closest('button,input,select,a'))return;focusedTaskId='${esc(t.id)}';cardClick('${esc(t.id)}')">
+          <div class="cup-left-cell">
+            <input type="checkbox" class="card-check" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect('${esc(t.id)}', event)" aria-label="Select task ${esc(t.id)}">
+            <button type="button" class="cup-exp-btn${hasSubs ? ' has-subs' : ''}" onclick="event.stopPropagation();tkmToggleTaskSubs('${esc(t.id)}','cupSubAdd_')" title="${isExpanded ? 'Collapse subtasks' : (hasSubs ? 'Expand subtasks' : 'Add subtask')}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
+            <button type="button" class="cup-circle-check${isDone ? ' is-checked' : ''}" style="--cup-st-col:${esc(statusColor(t.status))}" onclick="event.stopPropagation();moveTask('${esc(t.id)}','${isDone ? 'progress' : 'done'}')" title="${isDone ? 'Reopen task' : 'Mark complete'}" aria-label="${isDone ? 'Mark incomplete' : 'Mark complete'}">${isDone ? '✓' : ''}</button>
+            <div class="cup-title-stack">
+              <div class="cup-title-line">
+                <span class="cup-task-title">${esc(t.title)}</span>
+                ${alertFlag}
+                ${taskAiChipHtml(t)}
+              </div>
+              <div class="cup-meta-line">
+                <span class="cup-client-txt">${esc(t.client)}</span>
+                <span aria-hidden="true">·</span>
+                <span class="mono">${esc(t.id)}</span>
+                ${loggedMin > 0 ? `<span aria-hidden="true">·</span><span class="mono">${esc(formatMinutes(loggedMin))}</span>` : ''}
+                ${t.sourceEmailId ? `<span aria-hidden="true">·</span><span>From email</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="cup-right-cells">
+            <button type="button" class="cup-sub-toggle${hasSubs && doneSubs === flatSubs.length ? ' is-all-done' : ''}" onclick="event.stopPropagation();tkmToggleTaskSubs('${esc(t.id)}','cupSubAdd_')" title="Toggle nested subtasks">
+              ${hasSubs ? `<span class="cup-sub-ring" style="--cup-pct:${pct}%"></span><span>${doneSubs}/${flatSubs.length}</span>` : '<span>+ Sub</span>'}
+            </button>
+            <span class="cup-pri-dot-lbl pri-${esc(pri)}">${esc(pri)}</span>
+            <select class="cup-status-sel" style="--cup-st-col:${esc(statusColor(t.status))}" onchange="moveTask('${esc(t.id)}',this.value)" aria-label="Change status for ${esc(t.title)}">${buildStatusOptionsHtml(t.status)}</select>
+            <span class="cup-date mono">${t.due ? esc(shortDate(t.due)) : '—'}</span>
+            <button type="button" class="cup-row-del" onclick="event.stopPropagation();deleteTask('${esc(t.id)}')" title="Delete task" aria-label="Delete task ${esc(t.title)}">×</button>
+          </div>
+        </div>
+        ${subTreeHtml}
+      </div>`;
+    }).join('') : `<div class="tkm-empty-row">No tasks in ${esc(c.label)}</div>`;
+
+    return `<section class="tkm-group cup-group" id="col-${esc(c.key)}" style="--cup-g-col:${esc(gColor)}" ondragover="onColDragOver(event,'${esc(c.key)}')" ondragleave="onColDragLeave(event,'${esc(c.key)}')" ondrop="onColDrop(event,'${esc(c.key)}')">
+      <div class="cup-group-head" draggable="true" ondragstart="onColDragStart(event,'${esc(c.key)}')" ondragend="onColDragEnd()">
+        <button type="button" class="tkm-group-toggle" onclick="event.stopPropagation();tkmToggleGroup('clickup','${esc(c.key)}')" aria-label="${isCollapsed ? 'Expand' : 'Collapse'} ${esc(c.label)}">${isCollapsed ? '▸' : '▾'}</button>
+        <span class="cup-status-pill" style="background:${esc(gColor)}" ondblclick="inlineRename('${esc(c.key)}')">${esc(c.label)}${scope}</span>
+        <span class="tkm-group-count mono">${items.length}</span>
+        <div class="cup-head-cols" aria-hidden="true"><span>Subtasks</span><span>Priority</span><span>Status</span><span>Due</span><span></span></div>
+        <span class="tkm-group-actions">
+          ${!isCustom ? `<label class="mnd-group-act-btn mnd-color-lbl" draggable="false" onmousedown="event.stopPropagation()" title="Change group color"><span style="width:10px;height:10px;border-radius:50%;background:${esc(gColor)}"></span><input type="color" value="${colColorHex(c)}" onchange="setColColor('${c.key}',this.value)"></label>` : ''}
+          ${!isCustom ? `<button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();inlineRename('${c.key}')" title="Rename group" aria-label="Rename ${esc(c.label)}">✎</button>` : ''}
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="removeBoardColumn('${esc(c.key)}',event)" title="${isCustom ? 'Delete group' : 'Hide group'}" aria-label="Remove ${esc(c.label)}">×</button>
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();quickAdd('${esc(c.statuses[0])}')" title="Add task to ${esc(c.label)}" aria-label="Add task to ${esc(c.label)}">+</button>
+        </span>
+      </div>
+      ${isCollapsed ? '' : `<div class="cup-group-body">
+        ${rowsHtml}
+        ${renderLoadMoreBar(grpLimitKey, shownItems.length, items.length, 'renderBoard', { compact: true })}
+        <button type="button" class="cup-add-task-btn" onclick="quickAdd('${esc(c.statuses[0])}')">+ Add task to ${esc(c.label)}</button>
+      </div>`}
+    </section>`;
+  }).join('');
+
+  const restoreTile = hiddenCount > 0 ? `<button type="button" class="restore-cols-card" onclick="restoreAllColumns()">+ Restore ${hiddenCount} hidden group${hiddenCount > 1 ? 's' : ''}</button>` : '';
+  board.innerHTML = groupsHtml + restoreTile;
+  renderClientQuickRail();
+  applyTopAreaCollapseUI();
+}
+
+function renderLinearBoard(board, tasks, allCols, hiddenCount) {
+  ensureTaskBoardStates();
+  board.classList.add('is-stacked-board', 'is-linear-list');
+  const groupsHtml = allCols.map((c) => {
+    const items = tasks.filter((t) => c.statuses.includes(t.status));
+    const isCustom = !!c.custom;
+    const gColor = colColor(c);
+    const isCollapsed = linCollapsedGroups.has(c.key);
+    const scope = (activeClient === 'all' && isCustom && c.client && c.client !== 'all') ? ` <span class="col-scope">(${esc(c.client)})</span>` : '';
+    const grpLimitKey = `lin:${c.key}`;
+    const shownItems = items.slice(0, getListLimit(grpLimitKey, PAGE_LIMIT_DEFAULT));
+
+    const rowsHtml = items.length ? shownItems.map((t) => {
+      const pri = (t.priority || 'normal').toLowerCase();
+      const isSelected = selectedTaskIds.has(t.id);
+      const isFocused = focusedTaskId === t.id;
+      const isUrgent = pri === 'urgent';
+      const isBlocked = Boolean((t.blocker || '').trim()) || t.status === 'blocked';
+      const isHigh = pri === 'high';
+      const isDone = t.status === 'done';
+      const alertCls = (isUrgent || isBlocked) ? ' bs-alert-danger' : (isHigh ? ' bs-alert-warning' : '');
+      const alertFlag = isBlocked
+        ? '<span class="bs-alert-flag">Blocked</span>'
+        : (isUrgent ? '<span class="bs-alert-flag">Urgent</span>' : '');
+      const flatSubs = mondayFlattenSubtasks(t.subtasks);
+      const hasSubs = flatSubs.length > 0;
+      const doneSubs = flatSubs.filter((x) => x.sub.done || x.sub.status === 'done').length;
+      const isExpanded = tkmExpandedTasks.has(t.id);
+      const subLimitKey = `linSub:${t.id}`;
+      const shownSubs = isExpanded ? flatSubs.slice(0, getListLimit(subLimitKey, PAGE_LIMIT_DEFAULT)) : [];
+
+      const subBlockHtml = isExpanded ? `<div class="lin-sub-block" onclick="event.stopPropagation()">
+        ${shownSubs.map(({ sub, depth }, sIdx) => {
+          const sDone = Boolean(sub.done || sub.status === 'done');
+          const sPri = (sub.priority || 'normal').toLowerCase();
+          const sSt = sub.status || (sDone ? 'done' : 'queue');
+          const sCol = statusColor(sSt);
+          const subKey = `${t.id}.${sIdx + 1}`;
+          return `<div class="lin-sub-row${sDone ? ' is-done' : ''}" style="padding-left:${36 + depth * 18}px">
+            <span class="lin-sub-id mono">${esc(subKey)}</span>
+            <button type="button" class="lin-st-btn" onclick="toggleSubtask('${esc(sub.id)}','${esc(t.id)}')" title="Toggle sub-issue complete" aria-label="Toggle sub-issue ${esc(sub.text)}">${linearStatusIconSvg(sSt, sCol)}</button>
+            <span class="lin-sub-title" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open sub-issue tree">${depth > 0 ? '↳ ' : ''}${esc(sub.text)}</span>
+            <select class="lin-inline-sel" onchange="setSubtaskStatus('${esc(sub.id)}',this.value,'${esc(t.id)}')" aria-label="Status for sub-issue ${esc(sub.text)}">${buildStatusOptionsHtml(sSt)}</select>
+            <span class="lin-pri-cell" title="Priority: ${esc(sPri)}">${linearPriorityBarsSvg(sPri)}</span>
+            <span class="lin-date mono">${sub.due ? esc(shortDate(sub.due)) : '—'}</span>
+            <button type="button" class="lin-del-btn" onclick="deleteSubtask('${esc(sub.id)}','${esc(t.id)}')" title="Delete sub-issue" aria-label="Delete sub-issue ${esc(sub.text)}">×</button>
+          </div>`;
+        }).join('')}
+        ${renderLoadMoreBar(subLimitKey, shownSubs.length, flatSubs.length, 'renderBoard', { compact: true })}
+        <div class="lin-sub-add">
+          <span class="lin-sub-id mono" style="opacity:.45">${esc(t.id)}.+</span>
+          <input type="text" class="lin-sub-input" id="linSubAdd_${esc(t.id)}" placeholder="New sub-issue title (Enter to create)…" onkeydown="tkmAddSubitemKey(event,'${esc(t.id)}',this,'linSubAdd_')" aria-label="Add sub-issue to ${esc(t.title)}">
+        </div>
+      </div>` : '';
+
+      return `<div class="lin-issue-wrap${alertCls}${isDone ? ' is-done' : ''}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onkeydown="cardKey(event,'${esc(t.id)}')">
+        <div class="lin-issue-row" onclick="if(event.target.closest('button,input,select,a'))return;focusedTaskId='${esc(t.id)}';cardClick('${esc(t.id)}')">
+          <div class="lin-main-cell">
+            <input type="checkbox" class="card-check" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect('${esc(t.id)}', event)" aria-label="Select issue ${esc(t.id)}">
+            <span class="lin-pri-cell" title="Priority: ${esc(pri)}">${linearPriorityBarsSvg(pri)}</span>
+            <span class="lin-issue-id mono">${esc(t.id)}</span>
+            <button type="button" class="lin-st-btn" onclick="event.stopPropagation();moveTask('${esc(t.id)}','${isDone ? 'progress' : 'done'}')" title="${isDone ? 'Reopen issue' : 'Mark issue done'}" aria-label="Toggle issue ${esc(t.id)} status">${linearStatusIconSvg(t.status, statusColor(t.status))}</button>
+            <span class="lin-issue-title">${esc(t.title)}</span>
+            ${alertFlag}
+            ${taskAiChipHtml(t)}
+          </div>
+          <div class="lin-meta-cell">
+            <button type="button" class="lin-sub-chip${hasSubs && doneSubs === flatSubs.length ? ' is-all-done' : ''}" onclick="event.stopPropagation();tkmToggleTaskSubs('${esc(t.id)}','linSubAdd_')" title="${isExpanded ? 'Hide sub-issues' : 'Show or add sub-issues'}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'} ${hasSubs ? `${doneSubs}/${flatSubs.length}` : '+ sub'}</button>
+            <span class="lin-client-meta">${esc(t.client)}</span>
+            <select class="lin-inline-sel" onchange="moveTask('${esc(t.id)}',this.value)" aria-label="Change status for ${esc(t.title)}">${buildStatusOptionsHtml(t.status)}</select>
+            <span class="lin-date mono">${t.due ? esc(shortDate(t.due)) : '—'}</span>
+            <button type="button" class="lin-del-btn" onclick="event.stopPropagation();deleteTask('${esc(t.id)}')" title="Delete issue" aria-label="Delete issue ${esc(t.title)}">×</button>
+          </div>
+        </div>
+        ${subBlockHtml}
+      </div>`;
+    }).join('') : `<div class="tkm-empty-row">No issues in ${esc(c.label)}</div>`;
+
+    return `<section class="tkm-group lin-group" id="col-${esc(c.key)}" style="--lin-g-col:${esc(gColor)}" ondragover="onColDragOver(event,'${esc(c.key)}')" ondragleave="onColDragLeave(event,'${esc(c.key)}')" ondrop="onColDrop(event,'${esc(c.key)}')">
+      <div class="lin-group-head" draggable="true" ondragstart="onColDragStart(event,'${esc(c.key)}')" ondragend="onColDragEnd()">
+        <button type="button" class="tkm-group-toggle" onclick="event.stopPropagation();tkmToggleGroup('linear','${esc(c.key)}')" aria-label="${isCollapsed ? 'Expand' : 'Collapse'} ${esc(c.label)}">${isCollapsed ? '▸' : '▾'}</button>
+        ${linearStatusIconSvg(c.statuses[0], gColor)}
+        <span class="lin-group-title" ondblclick="inlineRename('${esc(c.key)}')">${esc(c.label)}${scope}</span>
+        <span class="tkm-group-count mono">${items.length}</span>
+        <span class="tkm-group-actions" style="margin-left:auto">
+          ${!isCustom ? `<label class="mnd-group-act-btn mnd-color-lbl" draggable="false" onmousedown="event.stopPropagation()" title="Change state color"><span style="width:10px;height:10px;border-radius:50%;background:${esc(gColor)}"></span><input type="color" value="${colColorHex(c)}" onchange="setColColor('${c.key}',this.value)"></label>` : ''}
+          ${!isCustom ? `<button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();inlineRename('${c.key}')" title="Rename state" aria-label="Rename ${esc(c.label)}">✎</button>` : ''}
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="removeBoardColumn('${esc(c.key)}',event)" title="${isCustom ? 'Delete state' : 'Hide state'}" aria-label="Remove ${esc(c.label)}">×</button>
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();quickAdd('${esc(c.statuses[0])}')" title="Add issue to ${esc(c.label)}" aria-label="Add issue to ${esc(c.label)}">+</button>
+        </span>
+      </div>
+      ${isCollapsed ? '' : `<div class="lin-group-body">
+        ${rowsHtml}
+        ${renderLoadMoreBar(grpLimitKey, shownItems.length, items.length, 'renderBoard', { compact: true })}
+      </div>`}
+    </section>`;
+  }).join('');
+
+  const restoreTile = hiddenCount > 0 ? `<button type="button" class="restore-cols-card" onclick="restoreAllColumns()">+ Restore ${hiddenCount} hidden state${hiddenCount > 1 ? 's' : ''}</button>` : '';
+  board.innerHTML = groupsHtml + restoreTile;
+  renderClientQuickRail();
+  applyTopAreaCollapseUI();
+}
+
 function renderBoard() {
   renderBoardClientEmails();
   const tasks = filteredTasks();
   const board = document.getElementById('board');
   const allCols = allVisibleCols();
   const hiddenCount = allColsOrdered().filter((c) => HIDDEN_COLS.has(c.key)).length;
-  if (typeof STYLE !== 'undefined' && STYLE.theme === 'monday') {
+  const activeTheme = (typeof STYLE !== 'undefined' && STYLE.theme) ? STYLE.theme : 'classic';
+  board.classList.remove('is-monday-horizontal', 'is-stacked-board', 'is-clickup-list', 'is-linear-list');
+  if (activeTheme === 'monday') {
     renderMondayBoard(board, tasks, allCols, hiddenCount);
     return;
   }
-  board.classList.remove('is-monday-horizontal');
+  if (activeTheme === 'plum') {
+    renderClickupBoard(board, tasks, allCols, hiddenCount);
+    return;
+  }
+  if (activeTheme === 'ocean') {
+    renderLinearBoard(board, tasks, allCols, hiddenCount);
+    return;
+  }
   const colsHtml = allCols.map((c) => {
     const items = tasks.filter((t) => c.statuses.includes(t.status));
     const isCustom = !!c.custom;
@@ -7377,25 +8180,25 @@ function renderSettings() {
       </div>
     </div>
     <div class="theme-card-grid" role="radiogroup" aria-label="Workspace UI theme preset">
-      <button type="button" class="theme-option-card ${curPreset === 'classic' ? 'active' : ''}" id="settingsPreset_classic" onclick="setThemePreset('classic')" title="HubSpot-inspired dark charcoal rail, warm orange accent, balanced glass cards">
+      <button type="button" class="theme-option-card ${curPreset === 'classic' ? 'active' : ''}" id="settingsPreset_classic" onclick="setThemePreset('classic')" title="HubSpot charcoal rail with Trello / Asana Kanban cards and inline subtask checklists">
         <div class="theme-swatches"><span style="background:#eef2f7"></span><span style="background:#21252c"></span><span style="background:#f97316"></span><span style="background:#0f172a"></span></div>
         <div class="theme-opt-title">Classic Command</div>
-        <div class="theme-opt-sub">HubSpot charcoal rail &amp; warm orange accent (Light + Dark)</div>
+        <div class="theme-opt-sub">Trello / Asana Kanban cards with inline subtask checklists</div>
       </button>
-      <button type="button" class="theme-option-card ${curPreset === 'plum' ? 'active' : ''}" id="settingsPreset_plum" onclick="setThemePreset('plum')" title="Pale lavender or deep midnight-plum canvas with dark plum gradient rail and pink-lavender accents">
+      <button type="button" class="theme-option-card ${curPreset === 'plum' ? 'active' : ''}" id="settingsPreset_plum" onclick="setThemePreset('plum')" title="Pale lavender or deep plum with ClickUp / Notion grouped lists and nested subtask trees">
         <div class="theme-swatches"><span style="background:#F9F7FF"></span><span style="background:#1E0F35"></span><span style="background:#7C6BAE"></span><span style="background:#D4538A"></span></div>
         <div class="theme-opt-title">Plum Editorial</div>
-        <div class="theme-opt-sub">Lavender / deep plum &amp; pink hero console (Light + Dark)</div>
+        <div class="theme-opt-sub">ClickUp grouped list with circular checks &amp; subtask trees</div>
       </button>
-      <button type="button" class="theme-option-card ${curPreset === 'monday' ? 'active' : ''}" id="settingsPreset_monday" onclick="setThemePreset('monday')" title="Flat Monday.com Board OS aesthetic with electric blue, bold saturated status bars, and crisp rows">
+      <button type="button" class="theme-option-card ${curPreset === 'monday' ? 'active' : ''}" id="settingsPreset_monday" onclick="setThemePreset('monday')" title="Flat Monday.com Board OS spreadsheet groups, full-cell status bars, and inline subitem tables">
         <div class="theme-swatches"><span style="background:#F6F7FB"></span><span style="background:#0073EA"></span><span style="background:#00C875"></span><span style="background:#E2445C"></span></div>
         <div class="theme-opt-title">Monday.com Board OS</div>
-        <div class="theme-opt-sub">~90% Monday.com layout, blue CTAs &amp; bold status bars (Light + Dark)</div>
+        <div class="theme-opt-sub">Monday.com spreadsheet groups &amp; inline subitem tables</div>
       </button>
-      <button type="button" class="theme-option-card ${curPreset === 'ocean' ? 'active' : ''}" id="settingsPreset_ocean" onclick="setThemePreset('ocean')" title="Architectural Nordic slate canvas with crisp 8px corners, cerulean and teal accents">
+      <button type="button" class="theme-option-card ${curPreset === 'ocean' ? 'active' : ''}" id="settingsPreset_ocean" onclick="setThemePreset('ocean')" title="Architectural Nordic slate with Linear / Jira issue rows, SVG status rings, signal priority bars, and sub-issues">
         <div class="theme-swatches"><span style="background:#F2F7FA"></span><span style="background:#0F2940"></span><span style="background:#0284C7"></span><span style="background:#0D9488"></span></div>
         <div class="theme-opt-title">Nordic Ocean</div>
-        <div class="theme-opt-sub">Sharp architectural slate &amp; teal precision (Light + Dark)</div>
+        <div class="theme-opt-sub">Linear / Jira issue tracker, status rings &amp; ID.1 sub-issues</div>
       </button>
     </div>
   </div>
@@ -7617,14 +8420,14 @@ function renderSettings() {
         <div class="form-two" style="margin-top:6px">
           <div class="form-row">
             <label>Lock after inactivity</label>
-            <select class="s-select" style="width:100%" onchange="updateAppLockOption('idleMinutes',Number(this.value))" title="Automatically hides all client data if mouse/keyboard is idle">
-              ${[[0, 'Off'], [2, '2 minutes'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '60 minutes']].map(([v, l]) => `<option value="${v}" ${Number(appLockConfig.idleMinutes) === v ? 'selected' : ''}>${l}</option>`).join('')}
+            <select class="s-select" style="width:100%" onchange="updateAppLockOption('idleMinutes',Number(this.value))" title="Automatically hides all client data if mouse/keyboard is idle. Refreshing the tab stays logged in within this window.">
+              ${[[0, 'Off (Never)'], [2, '2 minutes'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '60 minutes']].map(([v, l]) => `<option value="${v}" ${Number(appLockConfig.idleMinutes) === v ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
           </div>
           <div class="form-row">
             <label>Lock if tab unvisited / hidden</label>
             <select class="s-select" style="width:100%" onchange="updateAppLockOption('hiddenMinutes',Number(this.value))" title="Locks immediately when returning to a tab left in the background">
-              ${[[0, 'Off'], [1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes']].map(([v, l]) => `<option value="${v}" ${Number(appLockConfig.hiddenMinutes) === v ? 'selected' : ''}>${l}</option>`).join('')}
+              ${[[0, 'Off (Never)'], [1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '60 minutes']].map(([v, l]) => `<option value="${v}" ${Number(appLockConfig.hiddenMinutes) === v ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -7682,6 +8485,14 @@ function renderSettings() {
     </table>
   </div>
 
+  <div class="panel-box" id="fwMonitorPanel">
+    <div class="ov-section-head">
+      <h3>Dashboard Firewall &amp; Suspicious Activity Monitor</h3>
+    </div>
+    <p class="panel-sub">Monitors API traffic, rate limits, cross-origin mutations, scanner user-agents, payload probes, failed logins, and blocked secrets. Passwords and API keys are never written to the security log.</p>
+    <div id="fwMonitorHost">${renderFirewallMonitorInnerHtml()}</div>
+  </div>
+
   <div class="panel-box">
     <h3>Daily Routine Checklist</h3>
     <p class="panel-sub">One item per line. Updates appear immediately in the Daily Routine bar.</p>
@@ -7690,6 +8501,7 @@ function renderSettings() {
       <button class="dv-btn primary" onclick="saveRoutineEditor()">Save Routine</button>
     </div>
   </div>`;
+  fetchFirewallStatus({ rerender: true });
 }
 
 function addEmailRuleFromSettings() {
@@ -13190,9 +14002,11 @@ async function startBoot() {
   wireNavigation();
   startSessionLockMonitors();
   await checkServerLockStatus();
-  if (isLockActive()) {
+  if (isLockActive() && !canStayUnlockedOnRefresh()) {
     lockWorkspace('startup');
   } else {
+    isAppLocked = false;
+    if (isLockActive()) persistLockActivity(true);
     showAuthScreen({ checking: true });
   }
 
@@ -13299,6 +14113,9 @@ function assertNoSecrets(fieldsObj, contextLabel = 'item', opts = {}) {
   const hit = findSecretInFields(fieldsObj);
   if (!hit) return true;
   if (typeof fcRecordSecretHit === 'function') fcRecordSecretHit(contextLabel, hit.label);
+  if (typeof reportFirewallEvent === 'function') {
+    reportFirewallEvent('secret_blocked', 'high', 'blocked', `Secret Guard blocked ${hit.label} in ${contextLabel}`);
+  }
   const msg = `Save refused by Secret Guard: ${hit.label} detected in ${hit.fieldName}. Store tokens in your password manager or Settings > Secrets, never inside the ${contextLabel}.`;
   if (opts.alertElId) {
     const box = document.getElementById(opts.alertElId);
@@ -13770,11 +14587,14 @@ function openAiDrawer() {
     }
   }
   renderAiDrawer();
+  if (typeof syncJarvisVoiceUI === 'function') syncJarvisVoiceUI();
   setTimeout(() => document.getElementById('aiPromptInput')?.focus(), 120);
 }
 
 function closeAiDrawer() {
   aiDrawerOpen = false;
+  if (typeof stopJarvisMic === 'function') stopJarvisMic(false);
+  if (typeof stopJarvisAudio === 'function') stopJarvisAudio();
   const drawer = document.getElementById('aiDrawer');
   const backdrop = document.getElementById('aiDrawerBackdrop');
   if (drawer) {
@@ -13884,11 +14704,20 @@ async function submitAiAssistantPrompt(retryPrompt = null) {
   };
   renderAiDrawer();
 
+  if (typeof jarvisVoiceEnabled !== 'undefined' && jarvisVoiceEnabled && typeof setJarvisState === 'function') {
+    setJarvisState('thinking', 'Thinking…');
+  }
   try {
     const resp = await fetch('/api/assistant/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, scope, activeClient: activeClient !== 'all' ? activeClient : '', snapshot }),
+      body: JSON.stringify({
+        prompt,
+        scope,
+        activeClient: activeClient !== 'all' ? activeClient : '',
+        snapshot,
+        jarvisMode: typeof jarvisVoiceEnabled !== 'undefined' ? Boolean(jarvisVoiceEnabled) : false,
+      }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -13908,6 +14737,7 @@ async function submitAiAssistantPrompt(retryPrompt = null) {
         status: 'failed',
       }];
       if (data.code !== 'SECRET_BLOCKED') saveAiRunToHistory(activeAiRun);
+      if (typeof setJarvisState === 'function' && jarvisState === 'thinking') setJarvisState('idle');
       return;
     }
 
@@ -13925,7 +14755,17 @@ async function submitAiAssistantPrompt(retryPrompt = null) {
     };
     if (inp && retryPrompt === null) inp.value = '';
     saveAiRunToHistory(activeAiRun);
+    if (typeof jarvisVoiceEnabled !== 'undefined' && jarvisVoiceEnabled && typeof speakJarvisReply === 'function') {
+      const spokenText = (data.reply || '').trim()
+        || ((data.proposedActions || []).some((a) => a.validation === 'valid')
+          ? `Ready for your review. I prepared ${data.proposedActions.filter((a) => a.validation === 'valid').length} task action${data.proposedActions.filter((a) => a.validation === 'valid').length === 1 ? '' : 's'} for your approval.`
+          : 'Done. Please review the timeline.');
+      speakJarvisReply(spokenText, { autoListenAfter: Boolean(jarvisHandsFree) });
+    } else if (typeof setJarvisState === 'function' && jarvisState === 'thinking') {
+      setJarvisState('idle');
+    }
   } catch (err) {
+    if (typeof setJarvisState === 'function' && jarvisState === 'thinking') setJarvisState('idle');
     activeAiRun.status = 'error';
     activeAiRun.error = err?.message || 'Network error while reaching the planning service.';
     activeAiRun.steps = [{
@@ -13938,6 +14778,7 @@ async function submitAiAssistantPrompt(retryPrompt = null) {
     }];
   } finally {
     aiIsPlanning = false;
+    if (typeof setJarvisState === 'function' && jarvisState === 'thinking') setJarvisState('idle');
     renderAiDrawer();
   }
 }
@@ -14435,7 +15276,16 @@ function renderAiDrawer() {
       <div class="ai-run-prompt-text">${esc(run.prompt)}</div>
       ${run.status === 'error' ? `<button type="button" class="dv-btn primary" style="margin-top:8px" onclick="retryActiveAiRun()">Retry</button>` : ''}
     </div>
-    ${run.reply ? `<div class="ai-reply-card">${esc(run.reply)}</div>` : ''}
+    ${run.reply ? `<div class="ai-reply-card">
+      <div class="ai-reply-head">
+        <span class="ai-reply-by">Jarvis · Assistant</span>
+        <button type="button" class="ai-reply-speak-btn" onclick="speakJarvisActiveReply()" title="Read this reply aloud in Jarvis voice" aria-label="Read reply aloud">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+          <span>Speak</span>
+        </button>
+      </div>
+      <div class="ai-reply-text">${esc(run.reply)}</div>
+    </div>` : ''}
     <div class="ai-timeline">${stepsHtml}</div>
   `;
 
@@ -15929,27 +16779,35 @@ function drawFlowchartWires() {
     const eOff1 = `-${((edgeIdx * 0.37) % 2.1).toFixed(2)}s`;
     const eOff2 = `-${(((edgeIdx * 0.37) + 1.05) % 2.1).toFixed(2)}s`;
     edgeIdx += 1;
+    const edgeAttr = `data-fc-edge="branch" data-fc-parent="${esc(n.parent)}" data-fc-child="${esc(n.id)}"`;
     if (lite) {
-      paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
+      paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" ${edgeAttr} d="${d}" stroke="${vis.color}" />`);
       continue;
     }
-    paths.push(`<path class="fc-wire-glow ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
-    paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" d="${d}" stroke="${vis.color}" />`);
-    paths.push(`<path class="fc-wire-pulse ${active ? 'is-active' : ''}" d="${d}" stroke="${active ? '#ffffff' : vis.color}" />`);
-    paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}" filter="url(#fcElectronGlow)">
-      <circle r="${active ? '4.8' : '3.6'}" fill="${vis.color}" opacity="${active ? '0.88' : '0.68'}"/>
-      <circle r="${active ? '2.1' : '1.5'}" fill="#ffffff"/>
+    paths.push(`<path class="fc-wire-glow ${active ? 'is-active' : ''}" ${edgeAttr} d="${d}" stroke="${vis.color}" />`);
+    paths.push(`<path class="fc-wire-core ${active ? 'is-active' : ''}" ${edgeAttr} d="${d}" stroke="${vis.color}" />`);
+    paths.push(`<path class="fc-wire-pulse ${active ? 'is-active' : ''}" ${edgeAttr} d="${d}" stroke="${active ? '#ffffff' : vis.color}" />`);
+    paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}" ${edgeAttr} filter="url(#fcElectronGlow)">
+      <circle class="fc-el-halo" r="${active ? '4.8' : '3.6'}" fill="${vis.color}" opacity="${active ? '0.88' : '0.68'}"/>
+      <circle class="fc-el-core" r="${active ? '2.1' : '1.5'}" fill="#ffffff"/>
       <animateMotion dur="${eDur}" begin="${eOff1}" repeatCount="indefinite" path="${d}"/>
     </g>`);
-    paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}">
-      <circle r="${active ? '3.4' : '2.4'}" fill="${vis.color}" opacity="${active ? '0.72' : '0.52'}"/>
-      <circle r="${active ? '1.5' : '1.1'}" fill="#ffffff"/>
+    paths.push(`<g class="fc-electron ${active ? 'is-active' : ''}" ${edgeAttr}>
+      <circle class="fc-el-halo" r="${active ? '3.4' : '2.4'}" fill="${vis.color}" opacity="${active ? '0.72' : '0.52'}"/>
+      <circle class="fc-el-core" r="${active ? '1.5' : '1.1'}" fill="#ffffff"/>
       <animateMotion dur="${eDur}" begin="${eOff2}" repeatCount="indefinite" path="${d}"/>
     </g>`);
   }
 
   // 2) Spiderweb cross-dependency arcs
   if (fcShowSpiderweb) {
+    const byIdForWeb = new Map(allNodes.map((x) => [x.id, x]));
+    const getNodeVisColor = (id) => {
+      const nodeObj = byIdForWeb.get(id);
+      const h = getFlowNodeHealth(id);
+      const v = fcHealthReport.checkedAt ? getStatusVisual(h.state) : getFlowCatMeta(nodeObj?.category);
+      return v.color || '#38bdf8';
+    };
     const drawn = new Set();
     let webIdx = 0;
     for (const n of allNodes) {
@@ -15962,7 +16820,9 @@ function drawFlowchartWires() {
         const a = getRel(nodeEls.get(n.id));
         const b = getRel(nodeEls.get(targetId));
         const active = fcInspectorOpen && (fcSelectedId === n.id || fcSelectedId === targetId);
-        const meta = getFlowCatMeta(n.category);
+        const colorA = getNodeVisColor(n.id);
+        const colorB = getNodeVisColor(targetId);
+        const defaultWebColor = (fcInspectorOpen && fcSelectedId === targetId) ? colorA : colorB;
         const sameCol = Math.abs(a.cx - b.cx) < 70;
         const mx = (a.cx + b.cx) / 2 + (sameCol ? 42 : 0);
         const my = (a.cy + b.cy) / 2 - (sameCol ? 0 : 28);
@@ -15970,11 +16830,12 @@ function drawFlowchartWires() {
         const wDur = active ? '1.65s' : `${(2.85 + (webIdx % 3) * 0.45).toFixed(2)}s`;
         const wOff = `-${((webIdx * 0.51) % 2.8).toFixed(2)}s`;
         webIdx += 1;
-        paths.push(`<path class="fc-web-arc ${active ? 'is-active' : ''}" d="${d}" stroke="${active ? meta.color : 'rgba(125,211,252,0.28)'}" />`);
+        const webAttr = `data-fc-edge="web" data-fc-a="${esc(n.id)}" data-fc-b="${esc(targetId)}" data-fc-color-a="${esc(colorA)}" data-fc-color-b="${esc(colorB)}" style="--fc-web-c:${esc(defaultWebColor)}"`;
+        paths.push(`<path class="fc-web-arc ${active ? 'is-active' : ''}" ${webAttr} d="${d}" stroke="${active ? defaultWebColor : colorB}" />`);
         if (!lite) {
-          paths.push(`<g class="fc-electron fc-electron-web ${active ? 'is-active' : ''}" filter="url(#fcElectronGlow)">
-            <circle r="${active ? '4.0' : '2.8'}" fill="${active ? meta.color : '#38bdf8'}" opacity="${active ? '0.85' : '0.6'}"/>
-            <circle r="${active ? '1.7' : '1.2'}" fill="#ffffff"/>
+          paths.push(`<g class="fc-electron fc-electron-web ${active ? 'is-active' : ''}" ${webAttr} filter="url(#fcElectronGlow)">
+            <circle class="fc-el-halo" r="${active ? '4.0' : '2.8'}" fill="${defaultWebColor}" opacity="${active ? '0.85' : '0.6'}"/>
+            <circle class="fc-el-core" r="${active ? '1.7' : '1.2'}" fill="#ffffff"/>
             <animateMotion dur="${wDur}" begin="${wOff}" repeatCount="indefinite" path="${d}"/>
           </g>`);
         }
@@ -15983,6 +16844,110 @@ function drawFlowchartWires() {
   }
 
   svg.innerHTML = paths.join('');
+}
+
+let fcHoveredNodeId = null;
+
+function clearFlowchartHoverBranch() {
+  fcHoveredNodeId = null;
+  const inner = document.getElementById('fcStageInner');
+  if (!inner) return;
+  inner.classList.remove('has-branch-hover');
+  inner.querySelectorAll('.is-branch-node, .is-branch-origin, .is-branch-active').forEach((el) => {
+    el.classList.remove('is-branch-node', 'is-branch-origin', 'is-branch-active');
+    if (el.dataset.fcEdge === 'web' && el.dataset.fcColorB) {
+      el.style.setProperty('--fc-web-c', el.dataset.fcColorB);
+    }
+  });
+}
+
+function setFlowchartHoverBranch(nodeId) {
+  const inner = document.getElementById('fcStageInner');
+  if (!inner || !nodeId) {
+    clearFlowchartHoverBranch();
+    return;
+  }
+  if (fcHoveredNodeId === nodeId && inner.classList.contains('has-branch-hover')) return;
+  clearFlowchartHoverBranch();
+  fcHoveredNodeId = nodeId;
+
+  const allNodes = getAllFlowNodes();
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+  const childrenByParent = new Map();
+  allNodes.forEach((n) => {
+    if (!n.parent) return;
+    if (!childrenByParent.has(n.parent)) childrenByParent.set(n.parent, []);
+    childrenByParent.get(n.parent).push(n.id);
+  });
+
+  const activeNodeIds = new Set([nodeId]);
+  const activeBranchKeys = new Set();
+
+  // Walk ancestors (root -> ... -> parent -> hovered node)
+  let cur = byId.get(nodeId);
+  const visitedUp = new Set([nodeId]);
+  while (cur && cur.parent && !visitedUp.has(cur.parent)) {
+    visitedUp.add(cur.parent);
+    activeNodeIds.add(cur.parent);
+    activeBranchKeys.add(`${cur.parent}=>${cur.id}`);
+    cur = byId.get(cur.parent);
+  }
+
+  // Walk descendants (hovered node -> child -> grandchild -> ...)
+  const queue = [nodeId];
+  const visitedDown = new Set([nodeId]);
+  while (queue.length) {
+    const pid = queue.shift();
+    const kids = childrenByParent.get(pid) || [];
+    for (const cid of kids) {
+      activeBranchKeys.add(`${pid}=>${cid}`);
+      activeNodeIds.add(cid);
+      if (!visitedDown.has(cid)) {
+        visitedDown.add(cid);
+        queue.push(cid);
+      }
+    }
+  }
+
+  // Mark direct spiderweb cross-links touching the hovered node
+  const hovered = byId.get(nodeId);
+  if (hovered && Array.isArray(hovered.links)) {
+    hovered.links.forEach((tid) => activeNodeIds.add(tid));
+  }
+  allNodes.forEach((n) => {
+    if (Array.isArray(n.links) && n.links.includes(nodeId)) {
+      activeNodeIds.add(n.id);
+    }
+  });
+
+  inner.classList.add('has-branch-hover');
+
+  inner.querySelectorAll('.fc-node[data-fc-id]').forEach((el) => {
+    const id = el.dataset.fcId;
+    if (id === nodeId) {
+      el.classList.add('is-branch-node', 'is-branch-origin');
+    } else if (activeNodeIds.has(id)) {
+      el.classList.add('is-branch-node');
+    }
+  });
+
+  inner.querySelectorAll('[data-fc-edge="branch"]').forEach((el) => {
+    const key = `${el.dataset.fcParent}=>${el.dataset.fcChild}`;
+    if (activeBranchKeys.has(key)) {
+      el.classList.add('is-branch-active');
+    }
+  });
+
+  inner.querySelectorAll('[data-fc-edge="web"]').forEach((el) => {
+    if (el.dataset.fcA === nodeId || el.dataset.fcB === nodeId) {
+      // Match the wire color to the connected child/target node status (red/orange/green)
+      const destColor = el.dataset.fcA === nodeId
+        ? (el.dataset.fcColorB || '#38bdf8')
+        : (el.dataset.fcColorA || '#38bdf8');
+      el.style.setProperty('--fc-web-c', destColor);
+      el.classList.add('is-branch-active');
+    }
+  });
 }
 
 function renderFlowInspector(node, byId) {
@@ -16177,7 +17142,7 @@ function renderFlowchartView() {
                         n.parent === selectedNode.id
                       );
                       return `
-                        <div class="fc-node fc-status-${esc(fcHealthReport.checkedAt ? health.state : 'pending')} ${selected ? 'is-selected' : ''} ${linkedToSelected ? 'is-linked' : ''}" data-fc-id="${esc(n.id)}" style="--fc-c:${vis.color};--fc-g:${vis.glow}" role="button" tabindex="0" onclick="toggleFlowNode('${esc(n.id)}', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFlowNode('${esc(n.id)}',event);}" title="${esc(n.title)} — ${esc(health.summary || '')}">
+                        <div class="fc-node fc-status-${esc(fcHealthReport.checkedAt ? health.state : 'pending')} ${selected ? 'is-selected' : ''} ${linkedToSelected ? 'is-linked' : ''}" data-fc-id="${esc(n.id)}" style="--fc-c:${vis.color};--fc-g:${vis.glow}" role="button" tabindex="0" onmouseenter="setFlowchartHoverBranch('${esc(n.id)}')" onmouseleave="clearFlowchartHoverBranch()" onfocus="setFlowchartHoverBranch('${esc(n.id)}')" onblur="clearFlowchartHoverBranch()" onclick="toggleFlowNode('${esc(n.id)}', event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleFlowNode('${esc(n.id)}',event);}" title="${esc(n.title)} — ${esc(health.summary || '')}">
                           <div class="fc-node-top">
                             <span class="fc-node-cat"><span class="fc-status-dot is-${esc(fcHealthReport.checkedAt ? health.state : 'pending')}"></span>${esc(fcHealthReport.checkedAt ? vis.label : meta.label)}</span>
                             ${kids.length ? `<span class="fc-node-kids mono">${expanded ? '−' : '+'} ${kids.length}</span>` : ''}
@@ -21112,4 +22077,815 @@ try {
   applyToolbarFiltersUI();
   applyQuickCmdBarUI();
 } catch {}
+
+// Opt-in local server auto-shutdown heartbeat (only active when server runs with AUTO_SHUTDOWN=1)
+(function initAutoLifecycleHeartbeat() {
+  if (typeof window === 'undefined' || !window.fetch) return;
+  let tabId = '';
+  try {
+    tabId = sessionStorage.getItem('hubTabIdV1') || '';
+    if (!tabId) {
+      tabId = `tab_${Math.random().toString(36).slice(2, 12)}_${Date.now().toString(36)}`;
+      sessionStorage.setItem('hubTabIdV1', tabId);
+    }
+  } catch {
+    tabId = `tab_${Math.random().toString(36).slice(2, 12)}`;
+  }
+
+  let pingTimer = null;
+  let byeSent = false;
+
+  const sendPing = () => fetch('/api/lifecycle/ping', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tabId }),
+    keepalive: true,
+  }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
+  const sendBye = () => {
+    if (byeSent) return;
+    byeSent = true;
+    const payload = JSON.stringify({ tabId });
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/lifecycle/bye', new Blob([payload], { type: 'application/json' }));
+        return;
+      }
+    } catch {}
+    try {
+      fetch('/api/lifecycle/bye', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  };
+
+  sendPing().then((data) => {
+    if (!data || !data.autoShutdown) return;
+    pingTimer = setInterval(sendPing, 5000);
+    window.addEventListener('pagehide', sendBye);
+    window.addEventListener('beforeunload', sendBye);
+    window.addEventListener('pageshow', () => {
+      if (byeSent) {
+        byeSent = false;
+        sendPing();
+      }
+    });
+  });
+
+  window.addEventListener('unload', () => {
+    if (pingTimer) clearInterval(pingTimer);
+  });
+})();
+
+// ================================================================
+// RIGHT-SIDE STICKY TABLE OF CONTENTS (AUTO-SCAN + SCROLL SPY)
+// ================================================================
+
+const RIGHT_TOC_COLLAPSED_KEY = 'hubRightTocCollapsedV1';
+const RIGHT_TOC_VIEW_WRAPS = [
+  'overviewWrap', 'boardWrap', 'listWrap', 'calWrap', 'ganttWrap', 'tableWrap',
+  'cliWrap', 'cmsBulkWrap', 'activityWrap', 'updatesWrap', 'aiAuditWrap',
+  'docsWrap', 'toolsWrap', 'flowchartWrap', 'supportWrap', 'vaultWrap',
+  'settingsWrap', 'helpWrap', 'cockpitWrap',
+];
+let rightTocCollapsed = false;
+let rightTocTargets = [];
+let rightTocScrollContainer = null;
+let rightTocRaf = null;
+let rightTocRefreshTimer = null;
+
+try {
+  rightTocCollapsed = localStorage.getItem(RIGHT_TOC_COLLAPSED_KEY) === '1';
+} catch {}
+
+function getActiveViewWrapEl() {
+  for (const id of RIGHT_TOC_VIEW_WRAPS) {
+    const el = document.getElementById(id);
+    if (el && el.style.display !== 'none' && el.offsetParent !== null) return el;
+  }
+  return null;
+}
+
+function applyRightTocState() {
+  const rail = document.getElementById('rightTocRail');
+  const btn = document.getElementById('btnToggleToc');
+  if (rail) rail.classList.toggle('is-collapsed', rightTocCollapsed);
+  if (btn) {
+    btn.classList.toggle('active', !rightTocCollapsed);
+    btn.setAttribute('aria-pressed', rightTocCollapsed ? 'false' : 'true');
+  }
+}
+
+function toggleRightToc() {
+  rightTocCollapsed = !rightTocCollapsed;
+  try { localStorage.setItem(RIGHT_TOC_COLLAPSED_KEY, rightTocCollapsed ? '1' : '0'); } catch {}
+  applyRightTocState();
+  if (!rightTocCollapsed) scheduleRightTocRefresh(40);
+}
+
+function scrollActiveViewToTop() {
+  const wrap = getActiveViewWrapEl();
+  if (!wrap) return;
+  wrap.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+  updateRightTocActive();
+}
+
+function cleanTocLabel(raw, maxLen = 40) {
+  const txt = String(raw || '').replace(/[▾▸×✎+]+/g, ' ').replace(/\b(Expandable|Expanded)\b/gi, '').replace(/\s+/g, ' ').trim();
+  return txt.length > maxLen ? `${txt.slice(0, maxLen - 1)}…` : txt;
+}
+
+function collectRightTocItems(wrap) {
+  const items = [];
+  const seenEls = new Set();
+  const pushItem = (el, label, count = '', level = 1, kind = 'sec') => {
+    if (!el || seenEls.has(el)) return;
+    const clean = cleanTocLabel(label);
+    if (!clean) return;
+    seenEls.add(el);
+    const id = `toc_${items.length}`;
+    items.push({ id, el, label: clean, count: String(count || ''), level, kind });
+  };
+
+  // Monday.com horizontal groups
+  const mndGroups = wrap.querySelectorAll('.mnd-group');
+  if (mndGroups.length) {
+    const emailStrip = wrap.querySelector('#boardClientEmails .client-board-emails');
+    if (emailStrip) pushItem(emailStrip, 'Client Emails', '', 1, 'sec');
+    mndGroups.forEach((g) => {
+      const title = g.querySelector('.mnd-group-title')?.textContent || '';
+      const cntRaw = g.querySelector('.mnd-group-count')?.textContent || '';
+      const cntMatch = cntRaw.match(/\d+/);
+      pushItem(g, title, cntMatch ? cntMatch[0] : '', 1, 'group');
+    });
+    return items;
+  }
+
+  // ClickUp (Plum) & Linear (Ocean) grouped stacked boards
+  const tkmGroups = wrap.querySelectorAll('.tkm-group');
+  if (tkmGroups.length) {
+    const emailStrip = wrap.querySelector('#boardClientEmails .client-board-emails');
+    if (emailStrip) pushItem(emailStrip, 'Client Emails', '', 1, 'sec');
+    tkmGroups.forEach((g) => {
+      const title = g.querySelector('.cup-status-pill, .lin-group-title')?.textContent || '';
+      const cntRaw = g.querySelector('.tkm-group-count')?.textContent || '';
+      const cntMatch = cntRaw.match(/\d+/);
+      pushItem(g, title, cntMatch ? cntMatch[0] : '', 1, 'group');
+    });
+    return items;
+  }
+
+  // Vertical Kanban columns
+  const cols = wrap.querySelectorAll('#board .column');
+  if (cols.length) {
+    const emailStrip = wrap.querySelector('#boardClientEmails .client-board-emails');
+    if (emailStrip) pushItem(emailStrip, 'Client Emails', '', 1, 'sec');
+    cols.forEach((c) => {
+      const title = c.querySelector('.col-name')?.textContent || '';
+      const cnt = c.querySelector('.col-count')?.textContent || '';
+      pushItem(c, title, cnt, 1, 'col');
+    });
+    return items;
+  }
+
+  // General sections across all pages (Overview, Updates, Audit, CMS, Settings, Support, Cockpit, etc.)
+  const kpiRow = wrap.querySelector('.ov-kpi-row, .audit-kpi-grid, .vault-kpi-row, .cockpit-kpi-strip');
+  if (kpiRow) pushItem(kpiRow, 'Summary KPIs', '', 1, 'top');
+
+  const candidates = wrap.querySelectorAll(
+    '.panel-box, .cms-step-card, .client-group, .brief-panel, .ai-report-card, .ov-critical-bar'
+  );
+  candidates.forEach((box) => {
+    if (box.hidden || box.offsetParent === null) return;
+    // Skip deeply nested sub-boxes inside another already-indexed panel
+    if (box.parentElement?.closest('.panel-box, .cms-step-card, .client-group, .ai-report-card')) return;
+    let headingEl = box.querySelector(
+      ':scope > h3, :scope > summary h3, :scope > .ov-section-head h3, :scope > .cms-step-head h3, :scope > .client-group-head h3, :scope > .brief-head h3, :scope > .hub-accordion-sum h3, :scope > .hub-accordion-sum .ai-report-title'
+    );
+    let label = headingEl?.textContent || '';
+    if (!label && box.classList.contains('ov-critical-bar')) label = 'Critical Alerts';
+    if (!label) label = box.querySelector('h3, h2')?.textContent || '';
+    let cnt = '';
+    const chip = headingEl?.querySelector?.('.ov-count-chip')?.textContent?.trim();
+    if (chip && /^\d+$/.test(chip)) cnt = chip;
+    if (!cnt) {
+      const meta = box.querySelector('.hub-acc-meta')?.textContent || '';
+      const m = meta.match(/(\d+)\s*total/i);
+      if (m) cnt = m[1];
+    }
+    const isCollapsed = box.classList.contains('is-box-collapsed') || (box.tagName === 'DETAILS' && !box.open);
+    pushItem(box, label, cnt, 1, isCollapsed ? 'collapsed' : 'sec');
+  });
+
+  // Fallback for tables/lists with few headings
+  if (items.length <= 1) {
+    wrap.querySelectorAll('h2, h3, .dv-title').forEach((h) => {
+      if (h.offsetParent === null) return;
+      if (h.closest('.right-toc-rail')) return;
+      pushItem(h, h.textContent, '', 1, 'sec');
+    });
+  }
+
+  return items;
+}
+
+function updateRightTocActive() {
+  const listEl = document.getElementById('rightTocList');
+  const wrap = getActiveViewWrapEl();
+  if (!listEl || !wrap || !rightTocTargets.length) return;
+  const wrapRect = wrap.getBoundingClientRect();
+  const threshold = wrapRect.top + 110;
+  let activeIdx = 0;
+
+  // For vertical Kanban, track horizontally visible column
+  const isKanban = rightTocTargets.some((t) => t.kind === 'col');
+  if (isKanban) {
+    const hThreshold = wrapRect.left + 120;
+    for (let i = 0; i < rightTocTargets.length; i++) {
+      const r = rightTocTargets[i].el.getBoundingClientRect();
+      if (r.left <= hThreshold) activeIdx = i;
+      else break;
+    }
+  } else {
+    for (let i = 0; i < rightTocTargets.length; i++) {
+      const r = rightTocTargets[i].el.getBoundingClientRect();
+      if (r.top <= threshold) activeIdx = i;
+      else break;
+    }
+  }
+
+  listEl.querySelectorAll('.rtoc-link').forEach((btn, idx) => {
+    btn.classList.toggle('is-active', idx === activeIdx);
+  });
+}
+
+function bindRightTocScrollSpy(wrap) {
+  if (rightTocScrollContainer === wrap) return;
+  if (rightTocScrollContainer) {
+    rightTocScrollContainer.removeEventListener('scroll', onRightTocScroll);
+  }
+  rightTocScrollContainer = wrap;
+  if (rightTocScrollContainer) {
+    rightTocScrollContainer.addEventListener('scroll', onRightTocScroll, { passive: true });
+  }
+}
+
+function onRightTocScroll() {
+  if (rightTocRaf) return;
+  rightTocRaf = requestAnimationFrame(() => {
+    rightTocRaf = null;
+    updateRightTocActive();
+  });
+}
+
+function jumpToTocTarget(idx) {
+  const item = rightTocTargets[idx];
+  const wrap = getActiveViewWrapEl();
+  if (!item || !item.el || !wrap) return;
+  const target = item.el;
+
+  // If the target is a collapsed accordion, keep scroll smooth and flash green highlight
+  if (target.tagName === 'DETAILS' && !target.open) {
+    target.open = true;
+  } else if (target.classList.contains('is-box-collapsed')) {
+    const btn = target.querySelector(':scope > .collapsible-head-clickable .box-collapse-btn');
+    btn?.click();
+  }
+
+  const wrapRect = wrap.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  if (item.kind === 'col') {
+    wrap.scrollTo({
+      left: Math.max(0, wrap.scrollLeft + (rect.left - wrapRect.left) - 18),
+      behavior: 'smooth',
+    });
+  } else {
+    wrap.scrollTo({
+      top: Math.max(0, wrap.scrollTop + (rect.top - wrapRect.top) - 14),
+      behavior: 'smooth',
+    });
+  }
+
+  target.classList.remove('toc-jump-flash');
+  void target.offsetWidth;
+  target.classList.add('toc-jump-flash');
+  setTimeout(() => target.classList.remove('toc-jump-flash'), 1100);
+
+  const listEl = document.getElementById('rightTocList');
+  listEl?.querySelectorAll('.rtoc-link').forEach((b, i) => b.classList.toggle('is-active', i === idx));
+}
+
+function refreshRightToc() {
+  applyRightTocState();
+  const rail = document.getElementById('rightTocRail');
+  const listEl = document.getElementById('rightTocList');
+  const countEl = document.getElementById('rightTocCount');
+  if (!rail || !listEl) return;
+
+  const wrap = getActiveViewWrapEl();
+  if (!wrap) {
+    rightTocTargets = [];
+    listEl.innerHTML = '<div class="rtoc-empty">No sections on this view</div>';
+    if (countEl) countEl.textContent = '0';
+    bindRightTocScrollSpy(null);
+    return;
+  }
+
+  bindRightTocScrollSpy(wrap);
+  const items = collectRightTocItems(wrap);
+  rightTocTargets = items;
+  if (countEl) countEl.textContent = String(items.length);
+
+  if (!items.length) {
+    listEl.innerHTML = '<div class="rtoc-empty">All items are already in view</div>';
+    return;
+  }
+
+  listEl.innerHTML = items.map((it, idx) => `
+    <button type="button" class="rtoc-link${it.kind === 'collapsed' ? ' is-collapsed-target' : ''}" onclick="jumpToTocTarget(${idx})" title="Jump to ${esc(it.label)}">
+      <span class="rtoc-dot" aria-hidden="true"></span>
+      <span class="rtoc-label">${esc(it.label)}</span>
+      ${it.count ? `<span class="rtoc-badge">${esc(it.count)}</span>` : ''}
+    </button>
+  `).join('');
+
+  updateRightTocActive();
+}
+
+function scheduleRightTocRefresh(delay = 90) {
+  clearTimeout(rightTocRefreshTimer);
+  rightTocRefreshTimer = setTimeout(refreshRightToc, delay);
+}
+
+(function initRightTocObserver() {
+  applyRightTocState();
+  const mainEl = document.getElementById('mainContent');
+  if (mainEl && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver((muts) => {
+      // Ignore pure TOC/popover mutations
+      if (muts.every((m) => m.target?.closest?.('#rightTocRail, #hubAccPopover'))) return;
+      scheduleRightTocRefresh(120);
+    });
+    obs.observe(mainEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'open'] });
+  }
+  window.addEventListener('resize', () => scheduleRightTocRefresh(120));
+  scheduleRightTocRefresh(180);
+})();
+
+// ---------------------------------------------------------------- Jarvis Voice Assistant (TTS + Mic Input)
+
+const JARVIS_VOICE_KEY = 'hubJarvisVoiceV1';
+const JARVIS_VALID_VOICES = new Set(['Charon', 'Fenrir', 'Puck', 'Kore', 'Zephyr', 'browser']);
+let jarvisVoiceEnabled = false;
+let jarvisVoiceChoice = 'Charon';
+let jarvisHandsFree = false;
+let jarvisState = 'idle'; // idle | listening | transcribing | thinking | speaking
+let jarvisAudioEl = null;
+let jarvisAudioUrl = null;
+let jarvisRecognition = null;
+let jarvisMediaRecorder = null;
+let jarvisMediaStream = null;
+let jarvisAudioChunks = [];
+let jarvisSpeakSeq = 0;
+
+function loadJarvisPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(JARVIS_VOICE_KEY) || '{}');
+    jarvisVoiceEnabled = Boolean(raw.enabled);
+    jarvisVoiceChoice = JARVIS_VALID_VOICES.has(raw.voice) ? raw.voice : 'Charon';
+    jarvisHandsFree = Boolean(raw.handsFree);
+  } catch {
+    jarvisVoiceEnabled = false;
+    jarvisVoiceChoice = 'Charon';
+    jarvisHandsFree = false;
+  }
+}
+
+function saveJarvisPrefs() {
+  try {
+    localStorage.setItem(JARVIS_VOICE_KEY, JSON.stringify({
+      enabled: jarvisVoiceEnabled,
+      voice: jarvisVoiceChoice,
+      handsFree: jarvisHandsFree,
+    }));
+  } catch {}
+}
+
+function setJarvisAlert(msg, showBrowserBtn = false) {
+  const el = document.getElementById('aiVoiceAlert');
+  if (!el) return;
+  if (!msg) {
+    el.hidden = true;
+    el.innerHTML = '';
+  } else {
+    el.hidden = false;
+    el.innerHTML = `<span>${esc(String(msg))}</span>${showBrowserBtn ? ` <button type="button" class="ai-voice-alert-btn" onclick="switchToBrowserJarvisVoice()">Use Browser Voice</button>` : ''}`;
+  }
+}
+
+function switchToBrowserJarvisVoice() {
+  setJarvisVoiceChoice('browser');
+  setJarvisAlert('');
+  if (activeAiRun?.reply) {
+    speakJarvisReply(activeAiRun.reply, { autoListenAfter: false });
+  } else {
+    toast('Switched to local Browser Voice');
+  }
+}
+
+function setJarvisState(state, statusLabel = '') {
+  jarvisState = state || 'idle';
+  const strip = document.getElementById('aiVoiceStrip');
+  const statusEl = document.getElementById('aiVoiceStatus');
+  const stopBtn = document.getElementById('aiVoiceStopBtn');
+  const micBtn = document.getElementById('aiVoiceMicBtn');
+  if (strip) {
+    strip.dataset.state = jarvisState;
+  }
+  if (statusEl) {
+    statusEl.textContent = statusLabel || (
+      jarvisState === 'listening' ? 'Listening…'
+      : jarvisState === 'transcribing' ? 'Transcribing…'
+      : jarvisState === 'thinking' ? 'Thinking…'
+      : jarvisState === 'speaking' ? 'Speaking…'
+      : ''
+    );
+  }
+  if (stopBtn) stopBtn.hidden = jarvisState !== 'speaking';
+  if (micBtn) {
+    const activeMic = jarvisState === 'listening';
+    micBtn.classList.toggle('is-listening', activeMic);
+    micBtn.setAttribute('aria-pressed', activeMic ? 'true' : 'false');
+    micBtn.title = activeMic ? 'Stop listening (Alt+V)' : 'Speak a command to Jarvis (Alt+V)';
+  }
+}
+
+function syncJarvisVoiceUI() {
+  const toggleBtn = document.getElementById('aiJarvisToggleBtn');
+  const toggleLbl = document.getElementById('aiJarvisToggleLbl');
+  const sel = document.getElementById('aiVoiceSelect');
+  const hf = document.getElementById('aiVoiceHandsFree');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-on', jarvisVoiceEnabled);
+    toggleBtn.setAttribute('aria-pressed', jarvisVoiceEnabled ? 'true' : 'false');
+  }
+  if (toggleLbl) toggleLbl.textContent = jarvisVoiceEnabled ? 'Voice On' : 'Voice Off';
+  if (sel && sel.value !== jarvisVoiceChoice) sel.value = jarvisVoiceChoice;
+  if (hf) hf.checked = jarvisHandsFree;
+  setJarvisState(jarvisState);
+}
+
+function toggleJarvisVoiceMode() {
+  jarvisVoiceEnabled = !jarvisVoiceEnabled;
+  setJarvisAlert('');
+  saveJarvisPrefs();
+  syncJarvisVoiceUI();
+  if (!jarvisVoiceEnabled) {
+    stopJarvisAudio();
+  } else {
+    toast('Jarvis voice mode enabled');
+  }
+}
+
+function setJarvisVoiceChoice(voice) {
+  jarvisVoiceChoice = JARVIS_VALID_VOICES.has(voice) ? voice : 'Charon';
+  setJarvisAlert('');
+  saveJarvisPrefs();
+  syncJarvisVoiceUI();
+}
+
+function setJarvisHandsFree(checked) {
+  jarvisHandsFree = Boolean(checked);
+  if (jarvisHandsFree && !jarvisVoiceEnabled) {
+    jarvisVoiceEnabled = true;
+  }
+  saveJarvisPrefs();
+  syncJarvisVoiceUI();
+}
+
+function stopJarvisAudio() {
+  jarvisSpeakSeq++;
+  if (jarvisAudioEl) {
+    try { jarvisAudioEl.pause(); jarvisAudioEl.currentTime = 0; } catch {}
+    jarvisAudioEl = null;
+  }
+  if (jarvisAudioUrl) {
+    try { URL.revokeObjectURL(jarvisAudioUrl); } catch {}
+    jarvisAudioUrl = null;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {}
+  if (jarvisState === 'speaking') {
+    setJarvisState('idle');
+  }
+}
+
+function cleanTextForSpeech(raw) {
+  return String(raw || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[`*_#>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1150);
+}
+
+function speakWithBrowserFallback(text, seq, onDone) {
+  if (typeof window === 'undefined' || !window.speechSynthesis) {
+    setJarvisAlert('Browser speech synthesis is not supported on this device.');
+    setJarvisState('idle');
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    const voices = window.speechSynthesis.getVoices() || [];
+    const preferred =
+      voices.find((v) => /en-GB/i.test(v.lang) && /male|daniel|arthur|oliver|george|brian/i.test(v.name))
+      || voices.find((v) => /en-GB/i.test(v.lang))
+      || voices.find((v) => /en-/i.test(v.lang));
+    if (preferred) utter.voice = preferred;
+    utter.rate = 0.98;
+    utter.pitch = 0.94;
+    setJarvisState('speaking', 'Speaking (local)…');
+    utter.onend = () => {
+      if (seq !== jarvisSpeakSeq) return;
+      setJarvisState('idle');
+      onDone?.();
+    };
+    utter.onerror = () => {
+      if (seq !== jarvisSpeakSeq) return;
+      setJarvisState('idle');
+    };
+    window.speechSynthesis.speak(utter);
+  } catch {
+    setJarvisState('idle');
+  }
+}
+
+async function speakJarvisReply(rawText, opts = {}) {
+  const text = cleanTextForSpeech(rawText);
+  if (!text) return;
+  stopJarvisAudio();
+  setJarvisAlert('');
+  const seq = ++jarvisSpeakSeq;
+
+  const afterSpeak = () => {
+    if (opts.autoListenAfter && jarvisHandsFree && aiDrawerOpen && !isAppLocked) {
+      setTimeout(() => {
+        if (aiDrawerOpen && jarvisHandsFree && jarvisState === 'idle') {
+          startJarvisMic();
+        }
+      }, 360);
+    }
+  };
+
+  if (jarvisVoiceChoice === 'browser') {
+    speakWithBrowserFallback(text, seq, afterSpeak);
+    return;
+  }
+
+  setJarvisState('speaking', 'Preparing voice…');
+  try {
+    const resp = await fetch('/api/assistant/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text,
+        voice: jarvisVoiceChoice,
+        language: 'en-GB',
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (seq !== jarvisSpeakSeq) return;
+    if (!resp.ok || !data.audioBase64) {
+      setJarvisAlert(data.error || 'Voice synthesis failed.', true);
+      setJarvisState('idle');
+      return;
+    }
+
+    const bin = atob(data.audioBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
+    jarvisAudioUrl = URL.createObjectURL(blob);
+    jarvisAudioEl = new Audio(jarvisAudioUrl);
+    jarvisAudioEl.onended = () => {
+      if (seq !== jarvisSpeakSeq) return;
+      stopJarvisAudio();
+      afterSpeak();
+    };
+    jarvisAudioEl.onerror = () => {
+      if (seq !== jarvisSpeakSeq) return;
+      setJarvisAlert('Audio playback failed in this browser.');
+      stopJarvisAudio();
+    };
+    setJarvisState('speaking', `Speaking (${data.voice || jarvisVoiceChoice})…`);
+    await jarvisAudioEl.play();
+  } catch (err) {
+    if (seq !== jarvisSpeakSeq) return;
+    setJarvisAlert(err?.message || 'Could not reach the voice service.');
+    setJarvisState('idle');
+  }
+}
+
+function speakJarvisActiveReply() {
+  const txt = activeAiRun?.reply || '';
+  if (!txt) { toast('No assistant reply to speak yet'); return; }
+  speakJarvisReply(txt, { autoListenAfter: false });
+}
+
+function testJarvisVoice() {
+  speakJarvisReply('At your service. Voice output is working properly.', { autoListenAfter: false });
+}
+
+function releaseJarvisMediaStream() {
+  if (jarvisMediaStream) {
+    try { jarvisMediaStream.getTracks().forEach((tr) => tr.stop()); } catch {}
+    jarvisMediaStream = null;
+  }
+}
+
+function stopJarvisMic(submitPending = false) {
+  if (jarvisRecognition) {
+    const rec = jarvisRecognition;
+    jarvisRecognition = null;
+    try { rec.stop(); } catch {}
+  }
+  if (jarvisMediaRecorder) {
+    const mr = jarvisMediaRecorder;
+    if (!submitPending) jarvisAudioChunks = [];
+    jarvisMediaRecorder = null;
+    try {
+      if (mr.state !== 'inactive') mr.stop();
+    } catch {}
+    if (!submitPending) releaseJarvisMediaStream();
+  }
+  if (jarvisState === 'listening') {
+    setJarvisState('idle');
+  }
+}
+
+async function transcribeJarvisBlob(blob) {
+  setJarvisState('transcribing', 'Transcribing…');
+  try {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    const audioBase64 = btoa(binary);
+    const resp = await fetch('/api/assistant/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64, mimeType: blob.type || 'audio/webm' }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.text) {
+      setJarvisAlert(data.error || 'Could not transcribe voice command.');
+      setJarvisState('idle');
+      return;
+    }
+    const inp = document.getElementById('aiPromptInput');
+    if (inp) inp.value = data.text;
+    setJarvisState('idle');
+    if (jarvisHandsFree || jarvisVoiceEnabled) {
+      submitAiAssistantPrompt();
+    } else {
+      inp?.focus();
+    }
+  } catch (err) {
+    setJarvisAlert(err?.message || 'Voice transcription request failed.');
+    setJarvisState('idle');
+  }
+}
+
+async function startJarvisMediaRecorderFallback() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    setJarvisAlert('Microphone recording is not available in this browser.');
+    setJarvisState('idle');
+    return;
+  }
+  try {
+    jarvisMediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    jarvisAudioChunks = [];
+    const mr = new MediaRecorder(jarvisMediaStream);
+    jarvisMediaRecorder = mr;
+    mr.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) jarvisAudioChunks.push(ev.data);
+    };
+    mr.onstop = () => {
+      const chunks = jarvisAudioChunks.slice();
+      jarvisAudioChunks = [];
+      releaseJarvisMediaStream();
+      if (!chunks.length) {
+        if (jarvisState === 'listening') setJarvisState('idle');
+        return;
+      }
+      const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+      transcribeJarvisBlob(blob);
+    };
+    mr.start();
+    setJarvisState('listening', 'Recording… tap mic to send');
+  } catch (err) {
+    releaseJarvisMediaStream();
+    setJarvisAlert(err?.name === 'NotAllowedError'
+      ? 'Microphone permission denied. Allow mic access in browser settings and try again.'
+      : (err?.message || 'Could not access microphone.'));
+    setJarvisState('idle');
+  }
+}
+
+function startJarvisMic() {
+  if (isAppLocked || !isModuleEnabled('assistant')) return;
+  stopJarvisAudio();
+  setJarvisAlert('');
+  if (!aiDrawerOpen) openAiDrawer();
+
+  const SpeechRec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  if (SpeechRec) {
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      let finalTranscript = '';
+      jarvisRecognition = rec;
+      setJarvisState('listening', 'Listening… speak now');
+
+      rec.onresult = (ev) => {
+        let interim = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const piece = ev.results[i][0]?.transcript || '';
+          if (ev.results[i].isFinal) finalTranscript += `${piece} `;
+          else interim += piece;
+        }
+        const inp = document.getElementById('aiPromptInput');
+        if (inp) inp.value = (finalTranscript + interim).trim();
+      };
+      rec.onerror = (ev) => {
+        if (jarvisRecognition !== rec) return;
+        jarvisRecognition = null;
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          setJarvisAlert('Microphone permission denied. Allow mic access and try again.');
+          setJarvisState('idle');
+          return;
+        }
+        if (ev.error === 'network' || ev.error === 'audio-capture') {
+          startJarvisMediaRecorderFallback();
+          return;
+        }
+        if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+          setJarvisAlert(`Voice input error: ${ev.error}`);
+        }
+        setJarvisState('idle');
+      };
+      rec.onend = () => {
+        if (jarvisRecognition === rec) jarvisRecognition = null;
+        const spoken = finalTranscript.trim() || String(document.getElementById('aiPromptInput')?.value || '').trim();
+        if (jarvisState === 'listening') setJarvisState('idle');
+        if (spoken && (jarvisHandsFree || jarvisVoiceEnabled)) {
+          const inp = document.getElementById('aiPromptInput');
+          if (inp) inp.value = spoken;
+          submitAiAssistantPrompt();
+        }
+      };
+      rec.start();
+      return;
+    } catch {
+      jarvisRecognition = null;
+    }
+  }
+
+  startJarvisMediaRecorderFallback();
+}
+
+function toggleJarvisMic() {
+  if (jarvisState === 'listening') {
+    stopJarvisMic(true);
+    return;
+  }
+  startJarvisMic();
+}
+
+(function initJarvisVoice() {
+  loadJarvisPrefs();
+  syncJarvisVoiceUI();
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && String(e.key || '').toLowerCase() === 'v') {
+      if (isAppLocked || !isModuleEnabled('assistant')) return;
+      e.preventDefault();
+      if (!aiDrawerOpen) openAiDrawer();
+      setTimeout(() => toggleJarvisMic(), 80);
+    }
+  });
+})();
+
 

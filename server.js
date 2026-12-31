@@ -260,9 +260,17 @@ You are the dedicated HubSpot developer and project sub-agent for **${slug}**.
 // ---------------------------------------------------------------- Optional server-enforced App Lock
 
 const LOCK_SALT = crypto.randomBytes(16);
+const LOCK_COOKIE_NAME = 'hub_lock_sid';
 const lockAttempts = new Map(); // ip -> { count, lockedUntil }
-const lockSessions = new Map(); // token -> expiresAtMs
+const lockSessions = new Map(); // token -> { expiresAt, lastActiveAt, idleMinutes }
 let serverOverrideLockHash = null; // In-memory password hash set after verified server recovery
+
+function clampIdleMinutes(val, fallback = 15) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(240, Math.round(n)));
+}
 
 function getServerLockHash() {
   if (serverOverrideLockHash) return serverOverrideLockHash;
@@ -277,34 +285,442 @@ function getServerRecoveryHash() {
   return crypto.scryptSync(key.trim().toUpperCase(), LOCK_SALT, 32);
 }
 
-function issueLockSessionToken() {
+function parseCookieValue(req, name) {
+  const raw = String(req.headers.cookie || '');
+  if (!raw) return '';
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+function extractLockTokenFromRequest(req) {
+  const headerToken = String(req.headers['x-lock-token'] || '').trim();
+  if (headerToken) return headerToken;
+  return parseCookieValue(req, LOCK_COOKIE_NAME);
+}
+
+function isHttpsRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return Boolean(req.secure || proto === 'https');
+}
+
+function setLockSessionCookie(req, res, token) {
+  const maxAgeSec = 12 * 60 * 60;
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${LOCK_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${maxAgeSec}`
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${LOCK_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}`
+    );
+  }
+}
+
+function clearLockSessionCookie(req, res) {
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${LOCK_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${LOCK_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`
+    );
+  }
+}
+
+function issueLockSessionToken(idleMinutes = 15) {
   const token = crypto.randomBytes(32).toString('hex');
-  lockSessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
-  // Prune expired tokens opportunistically
   const now = Date.now();
-  for (const [k, exp] of lockSessions.entries()) {
+  lockSessions.set(token, {
+    expiresAt: now + 12 * 60 * 60 * 1000,
+    lastActiveAt: now,
+    idleMinutes: clampIdleMinutes(idleMinutes, 15),
+  });
+  for (const [k, s] of lockSessions.entries()) {
+    const exp = typeof s === 'number' ? s : s.expiresAt;
     if (exp <= now) lockSessions.delete(k);
   }
   return token;
 }
 
-function isValidLockSessionToken(token) {
-  if (!token || typeof token !== 'string') return false;
-  const exp = lockSessions.get(token);
-  if (!exp || exp <= Date.now()) {
-    if (exp) lockSessions.delete(token);
-    return false;
+function getValidLockSession(token, { touch = true } = {}) {
+  if (!token || typeof token !== 'string') return null;
+  const sess = lockSessions.get(token);
+  if (!sess) return null;
+  const now = Date.now();
+  if (typeof sess === 'number') {
+    if (sess <= now) {
+      lockSessions.delete(token);
+      return null;
+    }
+    return { expiresAt: sess, lastActiveAt: now, idleMinutes: 15 };
   }
-  return true;
+  if (sess.expiresAt <= now) {
+    lockSessions.delete(token);
+    return null;
+  }
+  if (sess.idleMinutes > 0 && now - sess.lastActiveAt > sess.idleMinutes * 60 * 1000) {
+    lockSessions.delete(token);
+    return null;
+  }
+  if (touch) sess.lastActiveAt = now;
+  return sess;
+}
+
+function isValidLockSessionToken(token) {
+  return Boolean(getValidLockSession(token, { touch: true }));
 }
 
 function getClientIpKey(req) {
   return String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
 }
 
+function isLoopbackIp(ip) {
+  const s = String(ip || '').trim().toLowerCase();
+  return s === 'local' || s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1' || s === 'localhost';
+}
+
+// ---------------------------------------------------------------- Dashboard Firewall & Activity Log
+
+const SECURITY_LOG_DIR = path.join(__dirname, 'data');
+const SECURITY_LOG_FILE = path.join(SECURITY_LOG_DIR, 'security-log.json');
+const FIREWALL_MAX_EVENTS = 250;
+const FIREWALL_SERVER_STARTED_AT = new Date().toISOString();
+
+const DEFAULT_FIREWALL_CONFIG = {
+  enabled: true,
+  autoBlockEnabled: true,
+  blockScanners: true,
+  inspectPayloads: true,
+  rateLimitPerMin: 180,
+  autoBlockThreshold: 5,
+  autoBlockMinutes: 15,
+};
+
+let firewallState = {
+  config: { ...DEFAULT_FIREWALL_CONFIG },
+  events: [],
+  blocklist: {}, // ip -> { blockedAt, expiresAt, reason, manual }
+  stats: { blockedCount: 0, flaggedCount: 0, totalEvents: 0 },
+};
+
+const fwRateBuckets = new Map(); // `${bucket}:${ip}` -> number[] timestamps
+const fwThreatScores = new Map(); // ip -> { score, windowStart }
+let fwSaveTimer = null;
+
+function sanitizeFirewallText(raw, maxLen = 140) {
+  return String(raw == null ? '' : raw)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/(AIza[0-9A-Za-z\-_]{12,}|sk-[0-9A-Za-z]{12,}|ghp_[0-9A-Za-z]{12,}|Bearer\s+\S+|eyJ[0-9A-Za-z\-_]+\.[0-9A-Za-z\-_]+)/gi, '[REDACTED]')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function loadFirewallState() {
+  try {
+    if (!fs.existsSync(SECURITY_LOG_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(SECURITY_LOG_FILE, 'utf8'));
+    if (!raw || typeof raw !== 'object') return;
+    firewallState.config = {
+      ...DEFAULT_FIREWALL_CONFIG,
+      enabled: raw.config?.enabled !== false,
+      autoBlockEnabled: raw.config?.autoBlockEnabled !== false,
+      blockScanners: raw.config?.blockScanners !== false,
+      inspectPayloads: raw.config?.inspectPayloads !== false,
+      rateLimitPerMin: Math.max(30, Math.min(1200, Number(raw.config?.rateLimitPerMin) || DEFAULT_FIREWALL_CONFIG.rateLimitPerMin)),
+      autoBlockThreshold: Math.max(2, Math.min(30, Number(raw.config?.autoBlockThreshold) || DEFAULT_FIREWALL_CONFIG.autoBlockThreshold)),
+      autoBlockMinutes: Math.max(1, Math.min(1440, Number(raw.config?.autoBlockMinutes) || DEFAULT_FIREWALL_CONFIG.autoBlockMinutes)),
+    };
+    firewallState.events = Array.isArray(raw.events) ? raw.events.slice(0, FIREWALL_MAX_EVENTS) : [];
+    firewallState.blocklist = raw.blocklist && typeof raw.blocklist === 'object' ? raw.blocklist : {};
+    firewallState.stats = {
+      blockedCount: Number(raw.stats?.blockedCount) || 0,
+      flaggedCount: Number(raw.stats?.flaggedCount) || 0,
+      totalEvents: Number(raw.stats?.totalEvents) || firewallState.events.length,
+    };
+  } catch {}
+}
+loadFirewallState();
+
+function scheduleSaveFirewallState() {
+  if (fwSaveTimer) return;
+  fwSaveTimer = setTimeout(() => {
+    fwSaveTimer = null;
+    try {
+      fs.mkdirSync(SECURITY_LOG_DIR, { recursive: true });
+      const tmp = `${SECURITY_LOG_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(firewallState, null, 2), 'utf8');
+      fs.renameSync(tmp, SECURITY_LOG_FILE);
+    } catch {}
+  }, 350);
+  fwSaveTimer.unref?.();
+}
+
+function pruneFirewallBlocklist() {
+  const now = Date.now();
+  let changed = false;
+  for (const [ip, entry] of Object.entries(firewallState.blocklist)) {
+    if (!entry || (!entry.manual && entry.expiresAt && entry.expiresAt <= now)) {
+      delete firewallState.blocklist[ip];
+      changed = true;
+    }
+  }
+  if (changed) scheduleSaveFirewallState();
+}
+
+function recordFirewallEvent({ severity = 'info', category = 'firewall', action = 'logged', ip = 'local', route = '', method = '', summary = '' }) {
+  const cleanSev = ['info', 'medium', 'high', 'critical'].includes(severity) ? severity : 'info';
+  const entry = {
+    id: `fw-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    ts: new Date().toISOString(),
+    severity: cleanSev,
+    category: sanitizeFirewallText(category, 40),
+    action: ['blocked', 'flagged', 'allowed', 'logged'].includes(action) ? action : 'logged',
+    ip: sanitizeFirewallText(ip, 64),
+    method: sanitizeFirewallText(method, 12),
+    route: sanitizeFirewallText(String(route || '').split('?')[0], 100),
+    summary: sanitizeFirewallText(summary, 180),
+  };
+  firewallState.events.unshift(entry);
+  if (firewallState.events.length > FIREWALL_MAX_EVENTS) {
+    firewallState.events.length = FIREWALL_MAX_EVENTS;
+  }
+  firewallState.stats.totalEvents += 1;
+  if (entry.action === 'blocked') firewallState.stats.blockedCount += 1;
+  if (entry.action === 'flagged' || entry.severity === 'high' || entry.severity === 'critical') {
+    firewallState.stats.flaggedCount += 1;
+  }
+  scheduleSaveFirewallState();
+  return entry;
+}
+
+function maybeAutoBlockIp(ip, reason) {
+  if (!firewallState.config.autoBlockEnabled) return false;
+  if (!ip || isLoopbackIp(ip)) return false; // Never lock out local operator
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const cur = fwThreatScores.get(ip);
+  const scoreObj = (!cur || now - cur.windowStart > windowMs) ? { score: 0, windowStart: now } : cur;
+  scoreObj.score += 1;
+  fwThreatScores.set(ip, scoreObj);
+  if (scoreObj.score >= firewallState.config.autoBlockThreshold) {
+    const mins = firewallState.config.autoBlockMinutes;
+    firewallState.blocklist[ip] = {
+      blockedAt: new Date(now).toISOString(),
+      expiresAt: now + mins * 60 * 1000,
+      reason: sanitizeFirewallText(reason, 120),
+      manual: false,
+    };
+    fwThreatScores.delete(ip);
+    recordFirewallEvent({
+      severity: 'critical',
+      category: 'auto_block',
+      action: 'blocked',
+      ip,
+      summary: `IP auto-blocked for ${mins} min after ${firewallState.config.autoBlockThreshold} flagged events (${reason})`,
+    });
+    return true;
+  }
+  return false;
+}
+
+function checkRateLimit(ip, bucket, limitPerMin) {
+  const now = Date.now();
+  const key = `${bucket}:${ip}`;
+  const cutoff = now - 60 * 1000;
+  const arr = (fwRateBuckets.get(key) || []).filter((t) => t > cutoff);
+  arr.push(now);
+  fwRateBuckets.set(key, arr);
+  if (fwRateBuckets.size > 2000) {
+    for (const [k, list] of fwRateBuckets.entries()) {
+      const kept = list.filter((t) => t > cutoff);
+      if (kept.length) fwRateBuckets.set(k, kept);
+      else fwRateBuckets.delete(k);
+    }
+  }
+  return arr.length <= limitPerMin;
+}
+
+const FW_SCANNER_UA_RE = /\b(sqlmap|nikto|nmap|acunetix|masscan|gobuster|dirbuster|wpscan|hydra|nessus|zgrab|wfuzz)\b/i;
+const FW_URL_ATTACK_RE = /(\.\.[/\\]|%2e%2e|%00|\0|<script|%3cscript|javascript:|union\s+select|select\s+.*\s+from\s+information_schema|'\s*or\s+1\s*=\s*1|;\s*drop\s+table|\$\{\s*jndi:)/i;
+const FW_BODY_ATTACK_RE = /(<\s*script\b[^>]*>|javascript\s*:\s*\w|\$\{\s*jndi:|union\s+all?\s+select\b|'\s*or\s+['"]?1['"]?\s*=\s*['"]?1|;\s*drop\s+table\b)/i;
+
+function inspectValueForThreats(val, depth = 0) {
+  if (depth > 4 || val == null) return null;
+  if (typeof val === 'string') {
+    if (val.includes('\0')) return 'Null byte sequence detected in request payload';
+    if (FW_BODY_ATTACK_RE.test(val)) return 'Suspicious script or injection pattern detected in request payload';
+    return null;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val.slice(0, 60)) {
+      const hit = inspectValueForThreats(item, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (typeof val === 'object') {
+    for (const [k, v] of Object.entries(val).slice(0, 60)) {
+      if (k === 'password' || k === 'newPassword' || k === 'recoveryKey') continue;
+      const hit = inspectValueForThreats(v, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function dashboardFirewallMiddleware(req, res, next) {
+  // Always set iframe-safe protective HTTP headers
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+
+  if (!req.path.startsWith('/api/')) return next();
+
+  // Never interfere with internal tab lifecycle pings
+  if (req.path === '/api/lifecycle/ping' || req.path === '/api/lifecycle/bye') return next();
+
+  pruneFirewallBlocklist();
+  const ip = getClientIpKey(req);
+  const cfg = firewallState.config;
+
+  // Allow security management routes to bypass block checks from loopback so operator can always recover
+  const isSecurityAdminRoute = req.path.startsWith('/api/security/');
+
+  if (cfg.enabled && !isSecurityAdminRoute) {
+    const blocked = firewallState.blocklist[ip];
+    if (blocked && (blocked.manual || blocked.expiresAt > Date.now())) {
+      recordFirewallEvent({
+        severity: 'high',
+        category: 'ip_blocked',
+        action: 'blocked',
+        ip,
+        method: req.method,
+        route: req.path,
+        summary: `Blocked request from quarantined IP (${blocked.reason || 'policy'})`,
+      });
+      return res.status(403).json({ error: 'Request blocked by Dashboard Firewall.' });
+    }
+  }
+
+  if (!cfg.enabled) return next();
+
+  const ua = String(req.headers['user-agent'] || '');
+  if (cfg.blockScanners && FW_SCANNER_UA_RE.test(ua)) {
+    recordFirewallEvent({
+      severity: 'high',
+      category: 'scanner_ua',
+      action: 'blocked',
+      ip,
+      method: req.method,
+      route: req.path,
+      summary: 'Automated vulnerability scanner user-agent blocked',
+    });
+    maybeAutoBlockIp(ip, 'scanner user-agent');
+    return res.status(403).json({ error: 'Blocked by Dashboard Firewall.' });
+  }
+
+  // Cross-origin mutation guard
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !isSameOriginOrLoopback(req)) {
+    recordFirewallEvent({
+      severity: 'high',
+      category: 'cross_origin',
+      action: 'blocked',
+      ip,
+      method: req.method,
+      route: req.path,
+      summary: 'Cross-origin state-changing API request blocked',
+    });
+    maybeAutoBlockIp(ip, 'cross-origin request');
+    return res.status(403).json({ error: 'Cross-origin request blocked by Dashboard Firewall.' });
+  }
+
+  // Rate limiting per endpoint class
+  const isLockRoute = req.path.startsWith('/api/lock/');
+  const isAiRoute = req.path.startsWith('/api/assistant/');
+  const bucket = isLockRoute ? 'lock' : (isAiRoute ? 'ai' : 'api');
+  const limit = isLockRoute
+    ? Math.max(20, Math.round(cfg.rateLimitPerMin / 4))
+    : isAiRoute
+      ? Math.max(25, Math.round(cfg.rateLimitPerMin / 4))
+      : cfg.rateLimitPerMin;
+
+  if (!isSecurityAdminRoute && !checkRateLimit(ip, bucket, limit)) {
+    recordFirewallEvent({
+      severity: 'medium',
+      category: 'rate_limit',
+      action: 'blocked',
+      ip,
+      method: req.method,
+      route: req.path,
+      summary: `Rate limit exceeded on ${bucket} bucket (>${limit}/min)`,
+    });
+    maybeAutoBlockIp(ip, `rate limit (${bucket})`);
+    return res.status(429).json({ error: 'Too many requests — temporarily rate-limited by Dashboard Firewall.' });
+  }
+
+  // Suspicious URL / query / payload inspection
+  if (cfg.inspectPayloads && !isSecurityAdminRoute) {
+    let rawUrl = String(req.originalUrl || req.url || '');
+    try { rawUrl = decodeURIComponent(rawUrl); } catch {}
+    if (FW_URL_ATTACK_RE.test(rawUrl) || FW_URL_ATTACK_RE.test(String(req.originalUrl || ''))) {
+      recordFirewallEvent({
+        severity: 'high',
+        category: 'url_probe',
+        action: 'blocked',
+        ip,
+        method: req.method,
+        route: req.path,
+        summary: 'Suspicious path traversal or injection pattern blocked in URL',
+      });
+      maybeAutoBlockIp(ip, 'URL attack probe');
+      return res.status(403).json({ error: 'Suspicious request blocked by Dashboard Firewall.' });
+    }
+
+    // Skip deep body scanning for doc content / AI prompts where users legitimately write code snippets
+    const skipBodyInspect = req.path.startsWith('/api/docs')
+      || req.path.startsWith('/api/assistant/')
+      || req.path.startsWith('/api/cms/')
+      || req.path.startsWith('/api/terminal/');
+    if (!skipBodyInspect && req.body && typeof req.body === 'object') {
+      const hit = inspectValueForThreats(req.body);
+      if (hit) {
+        recordFirewallEvent({
+          severity: 'high',
+          category: 'payload_probe',
+          action: 'blocked',
+          ip,
+          method: req.method,
+          route: req.path,
+          summary: hit,
+        });
+        maybeAutoBlockIp(ip, 'suspicious payload');
+        return res.status(403).json({ error: 'Suspicious payload blocked by Dashboard Firewall.' });
+      }
+    }
+  }
+
+  next();
+}
+
+
 // ---------------------------------------------------------------- Gemini client
 
 let geminiClient = null;
+let geminiAudioClient = null;
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || !apiKey.trim()) {
@@ -318,12 +734,27 @@ function getGeminiClient() {
   }
   return geminiClient;
 }
+function getGeminiAudioClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    return null;
+  }
+  if (!geminiAudioClient) {
+    // Audio transcription and TTS require v1beta (SDK 3.0+ defaults to v1).
+    geminiAudioClient = new GoogleGenAI({
+      apiKey: apiKey.trim(),
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return geminiAudioClient;
+}
 
 function classifyGeminiError(err) {
   const msg = String(err?.message || err || 'Gemini API request failed');
   const lower = msg.toLowerCase();
-  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
-    return { status: 403, error: 'Gemini API key issue. Check your key in Settings > Secrets and retry.' };
+  if (lower.includes('401') || lower.includes('unauthenticated') || lower.includes('unauthorized') || lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
+    return { status: lower.includes('401') || lower.includes('unauthenticated') ? 401 : 403, error: 'Gemini API key authentication failed. Please check or update GEMINI_API_KEY in Settings > Secrets and retry.' };
   }
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
     return { status: 429, error: 'Gemini quota reached. Try again shortly or upgrade your key in Settings > Secrets.' };
@@ -331,7 +762,7 @@ function classifyGeminiError(err) {
   if (lower.includes('not_found') || lower.includes('404')) {
     return { status: 404, error: 'Requested AI model was not found. Please verify model configuration.' };
   }
-  return { status: 502, error: `AI summary request failed: ${msg.slice(0, 220)}` };
+  return { status: 502, error: `AI request failed: ${msg.slice(0, 220)}` };
 }
 
 // ---------------------------------------------------------------- helpers
@@ -741,6 +1172,7 @@ function escapeSheetTitle(title) {
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+app.use(dashboardFirewallMiddleware);
 
 // Serve index.html with no-store so UI updates apply cleanly
 app.get(['/', '/index.html'], (_req, res) => {
@@ -844,11 +1276,45 @@ app.get('/api/client-template', (_req, res) => {
   });
 });
 
-app.get('/api/lock/status', (_req, res) => {
+app.get('/api/lock/status', (req, res) => {
+  const serverManaged = Boolean(getServerLockHash());
+  const tok = extractLockTokenFromRequest(req);
+  const sess = serverManaged ? getValidLockSession(tok, { touch: true }) : null;
   res.json({
-    serverManaged: Boolean(getServerLockHash()),
+    serverManaged,
     recoveryConfigured: Boolean(getServerRecoveryHash()),
+    unlocked: Boolean(sess),
+    idleMinutes: sess ? sess.idleMinutes : null,
   });
+});
+
+app.post('/api/lock/touch', (req, res) => {
+  const serverManaged = Boolean(getServerLockHash());
+  if (!serverManaged) return res.json({ ok: true, serverManaged: false });
+  const tok = extractLockTokenFromRequest(req);
+  const sess = getValidLockSession(tok, { touch: true });
+  if (!sess) return res.status(401).json({ ok: false, error: 'Session locked or expired.' });
+  if (req.body?.idleMinutes !== undefined) {
+    sess.idleMinutes = clampIdleMinutes(req.body.idleMinutes, sess.idleMinutes);
+  }
+  return res.json({ ok: true, unlocked: true, idleMinutes: sess.idleMinutes });
+});
+
+app.post('/api/lock/logout', (req, res) => {
+  const tok = extractLockTokenFromRequest(req);
+  if (tok) lockSessions.delete(tok);
+  clearLockSessionCookie(req, res);
+  const ip = getClientIpKey(req);
+  recordFirewallEvent({
+    severity: 'info',
+    category: 'lock_locked',
+    action: 'logged',
+    ip,
+    method: 'POST',
+    route: '/api/lock/logout',
+    summary: 'Workspace session locked and server token cleared',
+  });
+  return res.json({ ok: true });
 });
 
 app.post('/api/lock/verify', (req, res) => {
@@ -861,6 +1327,15 @@ app.post('/api/lock/verify', (req, res) => {
   const state = lockAttempts.get(ipKey) || { count: 0, lockedUntil: 0 };
   if (state.lockedUntil > now) {
     const waitSec = Math.ceil((state.lockedUntil - now) / 1000);
+    recordFirewallEvent({
+      severity: 'high',
+      category: 'lock_lockout',
+      action: 'blocked',
+      ip: ipKey,
+      method: 'POST',
+      route: '/api/lock/verify',
+      summary: `Blocked unlock attempt during active lockout (${waitSec}s remaining)`,
+    });
     return res.status(429).json({ ok: false, error: `Too many failed attempts. Wait ${waitSec}s and try again.`, waitSec });
   }
   const supplied = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -871,12 +1346,43 @@ app.post('/api/lock/verify', (req, res) => {
   const ok = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   if (ok) {
     lockAttempts.delete(ipKey);
-    return res.json({ ok: true, serverManaged: true, lockToken: issueLockSessionToken() });
+    const token = issueLockSessionToken(req.body?.idleMinutes);
+    setLockSessionCookie(req, res, token);
+    recordFirewallEvent({
+      severity: 'info',
+      category: 'lock_unlocked',
+      action: 'allowed',
+      ip: ipKey,
+      method: 'POST',
+      route: '/api/lock/verify',
+      summary: 'Workspace unlocked successfully',
+    });
+    return res.json({ ok: true, serverManaged: true, lockToken: token });
   }
   state.count += 1;
   if (state.count >= 5) {
     state.lockedUntil = now + 15000;
     state.count = 0;
+    recordFirewallEvent({
+      severity: 'high',
+      category: 'lock_lockout',
+      action: 'flagged',
+      ip: ipKey,
+      method: 'POST',
+      route: '/api/lock/verify',
+      summary: '5 consecutive failed unlock attempts — temporary lockout triggered',
+    });
+    maybeAutoBlockIp(ipKey, 'repeated failed password attempts');
+  } else {
+    recordFirewallEvent({
+      severity: 'medium',
+      category: 'lock_failed',
+      action: 'flagged',
+      ip: ipKey,
+      method: 'POST',
+      route: '/api/lock/verify',
+      summary: `Incorrect workspace password attempt (${state.count}/5)`,
+    });
   }
   lockAttempts.set(ipKey, state);
   return res.status(401).json({ ok: false, error: 'Incorrect password.' });
@@ -913,20 +1419,234 @@ app.post('/api/lock/recover', (req, res) => {
     if (state.count >= 5) {
       state.lockedUntil = now + 15000;
       state.count = 0;
+      maybeAutoBlockIp(ipKey, 'repeated invalid recovery keys');
     }
     lockAttempts.set(ipKey, state);
+    recordFirewallEvent({
+      severity: 'high',
+      category: 'recovery_failed',
+      action: 'flagged',
+      ip: ipKey,
+      method: 'POST',
+      route: '/api/lock/recover',
+      summary: 'Invalid recovery key attempt flagged',
+    });
     return res.status(401).json({ ok: false, error: 'Invalid recovery key.' });
   }
   lockAttempts.delete(ipKey);
   // Invalidate prior unlock tokens and apply new in-memory override password hash
   lockSessions.clear();
   serverOverrideLockHash = crypto.scryptSync(newPassword, LOCK_SALT, 32);
+  const token = issueLockSessionToken(req.body?.idleMinutes);
+  setLockSessionCookie(req, res, token);
+  recordFirewallEvent({
+    severity: 'medium',
+    category: 'recovery_used',
+    action: 'flagged',
+    ip: ipKey,
+    method: 'POST',
+    route: '/api/lock/recover',
+    summary: 'Workspace password reset via recovery key (previous sessions revoked)',
+  });
   return res.json({
     ok: true,
     serverManaged: true,
     temporaryOverride: true,
-    lockToken: issueLockSessionToken(),
+    lockToken: token,
   });
+});
+
+// ---------------------------------------------------------------- Security Firewall API
+
+function guardSecurityAdmin(req, res) {
+  if (!isSameOriginOrLoopback(req)) {
+    res.status(403).json({ error: 'Cross-origin security admin requests are blocked.' });
+    return false;
+  }
+  if (String(req.headers['x-requested-with'] || '') !== 'HubSpot-Commands-Center') {
+    res.status(403).json({ error: 'Missing required workspace header.' });
+    return false;
+  }
+  if (getServerLockHash()) {
+    const lockToken = extractLockTokenFromRequest(req);
+    if (!isValidLockSessionToken(lockToken)) {
+      res.status(401).json({ error: 'Unlock the workspace to change firewall settings.' });
+      return false;
+    }
+  }
+  return true;
+}
+
+app.get('/api/security/status', (req, res) => {
+  if (!isSameOriginOrLoopback(req)) {
+    return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+  pruneFirewallBlocklist();
+  const blockedIps = Object.entries(firewallState.blocklist).map(([ip, info]) => ({
+    ip,
+    reason: info.reason || 'Policy violation',
+    blockedAt: info.blockedAt || '',
+    expiresAt: info.expiresAt || null,
+    manual: Boolean(info.manual),
+  }));
+  const flaggedInLog = firewallState.events.filter(
+    (e) => e.action === 'flagged' || e.severity === 'high' || e.severity === 'critical'
+  ).length;
+  return res.json({
+    config: firewallState.config,
+    stats: {
+      ...firewallState.stats,
+      activeBlocks: blockedIps.length,
+      flaggedInLog,
+      startedAt: FIREWALL_SERVER_STARTED_AT,
+    },
+    blockedIps,
+    events: firewallState.events.slice(0, 150),
+  });
+});
+
+app.post('/api/security/config', (req, res) => {
+  if (!guardSecurityAdmin(req, res)) return;
+  const b = req.body || {};
+  const next = { ...firewallState.config };
+  if (typeof b.enabled === 'boolean') next.enabled = b.enabled;
+  if (typeof b.autoBlockEnabled === 'boolean') next.autoBlockEnabled = b.autoBlockEnabled;
+  if (typeof b.blockScanners === 'boolean') next.blockScanners = b.blockScanners;
+  if (typeof b.inspectPayloads === 'boolean') next.inspectPayloads = b.inspectPayloads;
+  if (b.rateLimitPerMin !== undefined) next.rateLimitPerMin = Math.max(30, Math.min(1200, Math.round(Number(b.rateLimitPerMin) || 180)));
+  if (b.autoBlockThreshold !== undefined) next.autoBlockThreshold = Math.max(2, Math.min(30, Math.round(Number(b.autoBlockThreshold) || 5)));
+  if (b.autoBlockMinutes !== undefined) next.autoBlockMinutes = Math.max(1, Math.min(1440, Math.round(Number(b.autoBlockMinutes) || 15)));
+  firewallState.config = next;
+  scheduleSaveFirewallState();
+  recordFirewallEvent({
+    severity: 'info',
+    category: 'fw_config',
+    action: 'logged',
+    ip: getClientIpKey(req),
+    method: 'POST',
+    route: '/api/security/config',
+    summary: `Firewall ${next.enabled ? 'enabled' : 'paused'} · rate ${next.rateLimitPerMin}/min · auto-block ${next.autoBlockEnabled ? `${next.autoBlockThreshold} hits/${next.autoBlockMinutes}m` : 'off'}`,
+  });
+  return res.json({ ok: true, config: next });
+});
+
+const ALLOWED_CLIENT_FW_CATEGORIES = new Set([
+  'lock_failed',
+  'lock_lockout',
+  'lock_unlocked',
+  'lock_locked',
+  'recovery_used',
+  'recovery_failed',
+  'secret_blocked',
+  'unsafe_url_blocked',
+  'suspicious_activity',
+  'self_check',
+]);
+
+app.post('/api/security/events/log', (req, res) => {
+  if (!isSameOriginOrLoopback(req)) {
+    return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+  const ip = getClientIpKey(req);
+  if (!checkRateLimit(ip, 'fw_client_log', 40)) {
+    return res.status(429).json({ error: 'Too many security log reports.' });
+  }
+  const category = String(req.body?.category || 'suspicious_activity').trim();
+  if (!ALLOWED_CLIENT_FW_CATEGORIES.has(category)) {
+    return res.status(400).json({ error: 'Unsupported event category.' });
+  }
+  const severity = ['info', 'medium', 'high', 'critical'].includes(req.body?.severity) ? req.body.severity : 'medium';
+  const action = ['blocked', 'flagged', 'allowed', 'logged'].includes(req.body?.action) ? req.body.action : 'flagged';
+  const summary = sanitizeFirewallText(req.body?.summary || 'Client security event', 180);
+  const entry = recordFirewallEvent({
+    severity,
+    category,
+    action,
+    ip,
+    method: 'CLIENT',
+    route: sanitizeFirewallText(req.body?.route || '/workspace', 80),
+    summary,
+  });
+  return res.json({ ok: true, event: entry });
+});
+
+app.post('/api/security/events/clear', (req, res) => {
+  if (!guardSecurityAdmin(req, res)) return;
+  firewallState.events = [];
+  firewallState.stats = { blockedCount: 0, flaggedCount: 0, totalEvents: 0 };
+  scheduleSaveFirewallState();
+  return res.json({ ok: true });
+});
+
+app.post('/api/security/blocklist/add', (req, res) => {
+  if (!guardSecurityAdmin(req, res)) return;
+  const ip = sanitizeFirewallText(req.body?.ip || '', 64);
+  if (!ip || !/^[0-9a-fA-F:.]+$/.test(ip)) {
+    return res.status(400).json({ error: 'Enter a valid IPv4 or IPv6 address.' });
+  }
+  if (isLoopbackIp(ip)) {
+    return res.status(400).json({ error: 'Cannot block loopback address (you would lock yourself out).' });
+  }
+  firewallState.blocklist[ip] = {
+    blockedAt: new Date().toISOString(),
+    expiresAt: null,
+    reason: sanitizeFirewallText(req.body?.reason || 'Manually blocked from Settings', 120),
+    manual: true,
+  };
+  scheduleSaveFirewallState();
+  recordFirewallEvent({
+    severity: 'medium',
+    category: 'ip_blocked',
+    action: 'blocked',
+    ip,
+    method: 'POST',
+    route: '/api/security/blocklist/add',
+    summary: `IP manually added to blocklist (${firewallState.blocklist[ip].reason})`,
+  });
+  return res.json({ ok: true });
+});
+
+app.post('/api/security/blocklist/remove', (req, res) => {
+  if (!guardSecurityAdmin(req, res)) return;
+  const ip = sanitizeFirewallText(req.body?.ip || '', 64);
+  if (ip && firewallState.blocklist[ip]) {
+    delete firewallState.blocklist[ip];
+    scheduleSaveFirewallState();
+    recordFirewallEvent({
+      severity: 'info',
+      category: 'ip_unblocked',
+      action: 'allowed',
+      ip,
+      method: 'POST',
+      route: '/api/security/blocklist/remove',
+      summary: 'IP removed from firewall blocklist',
+    });
+  }
+  return res.json({ ok: true });
+});
+
+app.post('/api/security/self-check', (req, res) => {
+  if (!isSameOriginOrLoopback(req)) {
+    return res.status(403).json({ error: 'Cross-origin request blocked.' });
+  }
+  const checks = [
+    { name: 'Firewall Protection', ok: firewallState.config.enabled, detail: firewallState.config.enabled ? 'Active on all /api/* routes' : 'Currently paused' },
+    { name: 'Payload & URL Probe Guard', ok: firewallState.config.inspectPayloads, detail: firewallState.config.inspectPayloads ? 'Blocking traversal, XSS & SQLi probes' : 'Disabled' },
+    { name: 'Scanner User-Agent Filter', ok: firewallState.config.blockScanners, detail: firewallState.config.blockScanners ? 'Blocking automated scanners' : 'Disabled' },
+    { name: 'Rate Limiting', ok: firewallState.config.rateLimitPerMin > 0, detail: `${firewallState.config.rateLimitPerMin} req/min general limit` },
+    { name: 'Server Lock Password', ok: Boolean(getServerLockHash()), detail: getServerLockHash() ? 'Server-enforced lock active' : 'Using browser-local lock (optional APP_LOCK_PASSWORD)' },
+    { name: 'Protective HTTP Headers', ok: true, detail: 'nosniff, strict referrer, same-origin CORP, microphone=(self)' },
+  ];
+  recordFirewallEvent({
+    severity: 'info',
+    category: 'self_check',
+    action: 'logged',
+    ip: getClientIpKey(req),
+    method: 'POST',
+    route: '/api/security/self-check',
+    summary: `Security self-check completed (${checks.filter((c) => c.ok).length}/${checks.length} checks active)`,
+  });
+  return res.json({ ok: true, checks });
 });
 
 // ---------------------------------------------------------------- Gmail Read-Only Proxy
@@ -1646,12 +2366,22 @@ app.post('/api/assistant/plan', async (req, res) => {
     });
   });
 
+  const jarvisMode = Boolean(body.jarvisMode);
+
   try {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       store: false,
       system_instruction: [
         'You are the transparent task-planning and Help Guide assistant inside HubSpot Client Commands Center.',
+        ...(jarvisMode
+          ? [
+              'VOICE ASSISTANT MODE (JARVIS PERSONA):',
+              '- Communicate in a calm, composed, articulate, politely attentive British butler tone inspired by Jarvis (subtle executive warmth, never cheesy or theatrical).',
+              '- Keep the spoken reply concise (2-4 crisp, natural sentences with no markdown symbols, bullet clutter, or emojis) so it reads smoothly aloud.',
+              '- Briefly confirm proposed actions and remind the user to approve before anything is applied.',
+            ]
+          : []),
         'HELP GUIDE ACCESS (ALWAYS ON):',
         '- You have built-in read access to the complete public User Manual in input.helpGuide (catalog + relevantGuides).',
         '- When the user asks how, where, or why to use any feature (including Client Status, CMS Bulk Editor, Git/GitHub, Human Consent Gate, Docs, Assets, Terminal, App Lock recovery, Backups, Themes, or Shortcuts), answer clearly in plain English with Why, Where, How steps, and a short example based strictly on input.helpGuide.',
@@ -1779,6 +2509,136 @@ app.post('/api/assistant/plan', async (req, res) => {
         activeClient: activeClient || null,
       },
     });
+  } catch (err) {
+    const info = classifyGeminiError(err);
+    res.status(info.status).json({ error: info.error });
+  }
+});
+
+const ALLOWED_TTS_VOICES = new Set(['Charon', 'Fenrir', 'Puck', 'Kore', 'Zephyr']);
+const ALLOWED_AUDIO_MIMES = new Set(['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/mp3', 'audio/mpeg']);
+
+app.post('/api/assistant/tts', async (req, res) => {
+  const audioAi = getGeminiAudioClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: 'Voice synthesis is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      code: 'AI_NOT_CONFIGURED',
+    });
+  }
+
+  const body = req.body || {};
+  const rawText = String(body.text || '').replace(/[`*_#>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200);
+  if (!rawText) {
+    return res.status(400).json({ error: 'Please provide text to speak.' });
+  }
+
+  const secretHit = detectSecretDeep({ text: rawText }, 'tts');
+  if (secretHit) {
+    return res.status(400).json({
+      error: `Blocked by Secret Guard: ${secretHit.label} detected.`,
+      code: 'SECRET_BLOCKED',
+    });
+  }
+
+  const requestedVoice = String(body.voice || 'Charon').trim();
+  const voice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Charon';
+  const language = String(body.language || 'en-GB').trim() === 'en-US' ? 'en-US' : 'en-GB';
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: rawText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: 'Calm, composed, articulate British AI butler inspired by Jarvis. Measured pacing, crisp diction, reassuring executive warmth.',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language,
+            voice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      return res.status(502).json({ error: 'Voice model returned empty audio. Please try again.' });
+    }
+    res.json({
+      ok: true,
+      mimeType: audio.mime_type || 'audio/wav',
+      audioBase64: audio.data,
+      model: 'gemini-3.8-flash-lite-tts',
+      voice,
+    });
+  } catch (err) {
+    const info = classifyGeminiError(err);
+    res.status(info.status).json({ error: info.error });
+  }
+});
+
+app.post('/api/assistant/transcribe', async (req, res) => {
+  const audioAi = getGeminiAudioClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: 'Voice transcription is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets.',
+      code: 'AI_NOT_CONFIGURED',
+    });
+  }
+
+  const body = req.body || {};
+  const audioBase64 = String(body.audioBase64 || '').trim();
+  const rawMime = String(body.mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const mimeType = ALLOWED_AUDIO_MIMES.has(rawMime) ? rawMime : 'audio/webm';
+
+  if (!audioBase64 || audioBase64.length < 40) {
+    return res.status(400).json({ error: 'No audio recording received. Please try speaking again.' });
+  }
+  if (audioBase64.length > 4_000_000) {
+    return res.status(413).json({ error: 'Audio recording is too long. Please keep voice commands under 30 seconds.' });
+  }
+
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: mimeType,
+        },
+        {
+          type: 'text',
+          text: 'Transcribe the user voice command accurately into plain English text only. Do not add commentary or quotation marks.',
+        },
+      ],
+      store: false,
+    });
+
+    const text = String(interaction.output_text || '').trim();
+    if (!text) {
+      return res.status(422).json({ error: 'Could not detect clear speech. Please try again.' });
+    }
+    const secretHit = detectSecretDeep({ text }, 'transcript');
+    if (secretHit) {
+      return res.status(400).json({
+        error: `Blocked by Secret Guard: ${secretHit.label} detected in speech transcript.`,
+        code: 'SECRET_BLOCKED',
+      });
+    }
+    res.json({ ok: true, text, model: 'gemini-3.5-transcribe' });
   } catch (err) {
     const info = classifyGeminiError(err);
     res.status(info.status).json({ error: info.error });
@@ -2475,7 +3335,7 @@ app.post('/api/terminal/run', (req, res) => {
     return res.status(403).json({ error: 'Missing required workspace header.' });
   }
   if (getServerLockHash()) {
-    const lockToken = String(req.headers['x-lock-token'] || '').trim();
+    const lockToken = extractLockTokenFromRequest(req);
     if (!isValidLockSessionToken(lockToken)) {
       return res.status(401).json({ error: 'Workspace is locked. Unlock it to run commands.' });
     }
@@ -2618,7 +3478,7 @@ function guardCmsRequest(req, res) {
     return false;
   }
   if (getServerLockHash()) {
-    const lockToken = String(req.headers['x-lock-token'] || '').trim();
+    const lockToken = extractLockTokenFromRequest(req);
     if (!isValidLockSessionToken(lockToken)) {
       res.status(401).json({ error: 'Workspace is locked. Unlock it to access HubSpot CMS.' });
       return false;
@@ -2804,7 +3664,7 @@ function guardDocsRequest(req, res) {
     return false;
   }
   if (getServerLockHash()) {
-    const lockToken = String(req.headers['x-lock-token'] || '').trim();
+    const lockToken = extractLockTokenFromRequest(req);
     if (!isValidLockSessionToken(lockToken)) {
       res.status(401).json({ error: 'Workspace is locked. Unlock it to access client documents.' });
       return false;
@@ -3130,12 +3990,103 @@ app.post('/api/hubspot-cms/batch-execute', async (req, res) => {
   });
 });
 
+// ---------------------------------------------------------------- Local Auto-Shutdown Lifecycle (Opt-in via AUTO_SHUTDOWN=1)
+const AUTO_SHUTDOWN = process.env.AUTO_SHUTDOWN === '1';
+const AUTO_SHUTDOWN_GRACE_MS = 8000;
+const AUTO_SHUTDOWN_STALE_MS = 25000;
+const AUTO_SHUTDOWN_INITIAL_WAIT_MS = 60000;
+const LIFECYCLE_TAB_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+const lifecycleTabs = new Map();
+let lifecycleSawTab = false;
+let lifecycleShutdownTimer = null;
+let serverInstance = null;
+
+function isLoopbackReq(req) {
+  const ip = String(req.socket?.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function parseLifecycleTabId(req) {
+  let raw = '';
+  if (req.body && typeof req.body === 'object') {
+    raw = String(req.body.tabId || '');
+  } else if (typeof req.body === 'string' && req.body.trim()) {
+    try { raw = String(JSON.parse(req.body).tabId || ''); } catch { raw = req.body.trim(); }
+  }
+  return LIFECYCLE_TAB_ID_RE.test(raw) ? raw : '';
+}
+
+function scheduleLifecycleShutdown(delayMs, reason) {
+  if (!AUTO_SHUTDOWN || lifecycleShutdownTimer) return;
+  lifecycleShutdownTimer = setTimeout(() => {
+    lifecycleShutdownTimer = null;
+    if (lifecycleTabs.size > 0) return;
+    console.log(`Auto-shutdown: ${reason}. Stopping server...`);
+    try {
+      serverInstance?.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 2000).unref?.();
+    } catch {
+      process.exit(0);
+    }
+  }, delayMs);
+  lifecycleShutdownTimer.unref?.();
+}
+
+function cancelLifecycleShutdown() {
+  if (lifecycleShutdownTimer) {
+    clearTimeout(lifecycleShutdownTimer);
+    lifecycleShutdownTimer = null;
+  }
+}
+
+app.post('/api/lifecycle/ping', (req, res) => {
+  if (!AUTO_SHUTDOWN || !isLoopbackReq(req)) {
+    return res.json({ ok: true, autoShutdown: false });
+  }
+  const tabId = parseLifecycleTabId(req);
+  if (tabId) {
+    lifecycleSawTab = true;
+    lifecycleTabs.set(tabId, Date.now());
+    cancelLifecycleShutdown();
+  }
+  return res.json({ ok: true, autoShutdown: true, activeTabs: lifecycleTabs.size });
+});
+
+app.post('/api/lifecycle/bye', express.text({ type: ['text/plain', 'application/json'], limit: '1kb' }), (req, res) => {
+  if (!AUTO_SHUTDOWN || !isLoopbackReq(req)) {
+    return res.json({ ok: true, autoShutdown: false });
+  }
+  const tabId = parseLifecycleTabId(req);
+  if (tabId) lifecycleTabs.delete(tabId);
+  if (lifecycleSawTab && lifecycleTabs.size === 0) {
+    scheduleLifecycleShutdown(AUTO_SHUTDOWN_GRACE_MS, 'all browser tabs closed');
+  }
+  return res.status(204).end();
+});
+
+if (AUTO_SHUTDOWN) {
+  setInterval(() => {
+    const now = Date.now();
+    for (const [id, lastSeen] of lifecycleTabs.entries()) {
+      if (now - lastSeen > AUTO_SHUTDOWN_STALE_MS) lifecycleTabs.delete(id);
+    }
+    if (lifecycleSawTab && lifecycleTabs.size === 0) {
+      scheduleLifecycleShutdown(AUTO_SHUTDOWN_GRACE_MS, 'no active browser tabs');
+    } else if (!lifecycleSawTab && process.uptime() * 1000 > AUTO_SHUTDOWN_INITIAL_WAIT_MS) {
+      scheduleLifecycleShutdown(1000, 'no browser tab connected after launch');
+    }
+  }, 5000).unref?.();
+}
+
 app.use(express.static(PUBLIC_DIR));
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'not found' });
 });
 
-app.listen(PORT, HOST, () => {
+serverInstance = app.listen(PORT, HOST, () => {
   console.log(`HubSpot Workspace dashboard: http://${HOST}:${PORT}`);
+  if (AUTO_SHUTDOWN) {
+    console.log('Auto-shutdown enabled: server stops automatically after you close the browser tab.');
+  }
 });

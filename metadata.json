@@ -1,7 +1,7 @@
 {
   "name": "HubSpot Client Commands Center",
   "description": "Self-contained command center dashboard for managing HubSpot client workspaces, tasks, daily routine checklists, read-only Gmail summaries, and Google Sheets / Excel auto-sync.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
