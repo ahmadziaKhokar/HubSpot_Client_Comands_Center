@@ -244,6 +244,7 @@
           </select>
         </div>
         <div class="top-cta-group">
+          <button class="share-btn" id="btnQuickTour" type="button" data-no-cta-delay="1" onclick="openFirstStartDemo(true)" title="Open the interactive First-Start Demo &amp; Quick Tour"><span>Quick Tour</span></button>
           <button class="share-btn demo-toggle-btn" id="btnDemoData" type="button" onclick="toggleDemoData()" title="Add or remove sample demo clients, tasks, nested subtasks, docs, assets, tools, time logs, and emails"><span id="btnDemoDataLabel">Add Demo Data</span></button>
           <button class="share-btn ai-header-btn" id="btnAiAssistant" type="button" data-no-cta-delay="1" onclick="toggleAiDrawer()" title="Open AI Dashboard Assistant (Alt+A) — approval required, local save only" aria-label="Open AI Assistant" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
@@ -678,44 +679,182 @@
 </div>
 
 <div class="overlay" id="styleOverlay" onclick="if(event.target===this){discardStyle();closeModal('styleOverlay')}">
-  <div class="modal">
-    <div class="modal-head"><div><div class="modal-id">PERSONALIZE</div><div class="modal-title">Custom Styling</div></div><button class="close-btn" onclick="discardStyle();closeModal('styleOverlay')">×</button></div>
-    <label class="field-label">UI Theme Preset</label>
-    <select class="s-select" id="styleThemePreset" onchange="setThemePreset(this.value)" style="width:100%;margin-bottom:8px">
-      <option value="classic">Classic — HubSpot Command</option>
-      <option value="plum">Plum Editorial — Lavender &amp; Plum</option>
-      <option value="monday">Monday.com — Board OS (90% look)</option>
-      <option value="ocean">Nordic Ocean — Crisp Slate</option>
-    </select>
-    <label class="field-label">Light / Dark Mode</label>
-    <div class="theme-switch">
-      <button class="theme-btn active" id="styleLight" onclick="setTheme('light')">Light</button>
-      <button class="theme-btn" id="styleDark" onclick="setTheme('dark')">Dark</button>
+  <div class="modal style-studio-modal" role="dialog" aria-modal="true" aria-labelledby="ssModalTitle">
+    <div class="modal-head">
+      <div><div class="modal-id">PERSONALIZE</div><div class="modal-title" id="ssModalTitle">Custom Styling Studio</div></div>
+      <button class="close-btn" onclick="discardStyle();closeModal('styleOverlay')" aria-label="Close">×</button>
     </div>
-    <label class="lite-mode-style-row">
-      <input type="checkbox" id="styleLiteModeToggle" onchange="setLiteMode(this.checked)">
-      <span><strong>Performance / Lite Mode</strong> — disable blurs, heavy shadows &amp; glow animations</span>
-    </label>
-    <label class="field-label">Accent hue <span class="rval" id="hueVal">12°</span></label>
-    <div class="hue-row"><input type="range" id="hueRange" min="0" max="360" value="12" oninput="previewStyle()"><span class="hue-preview" id="huePreview"></span></div>
-    <div class="hue-presets">
-      <button title="Orange" onclick="setHue(12)" style="--p:12"></button>
-      <button title="Blue" onclick="setHue(210)" style="--p:210"></button>
-      <button title="Green" onclick="setHue(145)" style="--p:145"></button>
-      <button title="Purple" onclick="setHue(275)" style="--p:275"></button>
-      <button title="Red" onclick="setHue(350)" style="--p:350"></button>
-      <button title="Amber" onclick="setHue(35)" style="--p:35"></button>
+
+    <div class="ss-mode-bar">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="ss-mode-pill" id="ssEditingBadge">Editing: Light Mode</span>
+        <span class="ov-meta-text" id="ssOverrideCount">0 custom overrides</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="dv-btn" onclick="copyStyleOverridesToOtherMode()" title="Copy current mode overrides to the other mode">Copy to Other Mode</button>
+        <button type="button" class="dv-btn" onclick="resetCurrentModeOverrides()" title="Clear overrides for this mode only">Reset Mode Colors</button>
+      </div>
     </div>
-    <label class="field-label">Title font size <span class="rval" id="titleFsVal">18px</span></label>
-    <input type="range" id="titleFsRange" min="14" max="30" value="18" oninput="previewStyle()">
-    <label class="field-label">Body font size <span class="rval" id="bodyFsVal">14px</span></label>
-    <input type="range" id="bodyFsRange" min="12" max="18" value="14" oninput="previewStyle()">
-    <label class="field-label">Title text color <span class="rval" id="titleColorVal">Theme default</span></label>
-    <div class="color-row"><input type="color" id="titleColor" value="#181c24" oninput="previewStyle()"><button class="tool-btn" onclick="clearTitleColor()">Use theme default</button></div>
-    <label class="field-label">Body text color <span class="rval" id="bodyColorVal">Theme default</span></label>
-    <div class="color-row"><input type="color" id="bodyColor" value="#181c24" oninput="previewStyle()"><button class="tool-btn" onclick="clearBodyColor()">Use theme default</button></div>
-    <div class="style-sample"><div class="sample-title">Aa — Task title preview</div><div class="sample-body">Readable body copy preview with balanced contrast. 0123456789</div></div>
-    <div class="modal-actions"><button class="btn-cancel" onclick="resetStyle()">Reset to default</button><button class="btn-save" onclick="saveStyle()">Save &amp; Apply</button></div>
+
+    <div class="ss-tabs" role="tablist" aria-label="Custom styling sections">
+      <button type="button" class="ss-tab active" data-ss-tab="preset" role="tab" aria-selected="true" onclick="setStyleTab('preset')">Theme &amp; Layout</button>
+      <button type="button" class="ss-tab" data-ss-tab="colors" role="tab" aria-selected="false" onclick="setStyleTab('colors')">Colors &amp; Surfaces</button>
+      <button type="button" class="ss-tab" data-ss-tab="status" role="tab" aria-selected="false" onclick="setStyleTab('status')">Status &amp; Alerts</button>
+      <button type="button" class="ss-tab" data-ss-tab="themes" role="tab" aria-selected="false" onclick="setStyleTab('themes')">Saved &amp; Import/Export</button>
+    </div>
+
+    <div class="ss-scroll">
+      <!-- Tab 1: Theme & Layout -->
+      <div class="ss-panel" id="ssPanel_preset">
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Theme Preset &amp; Mode</span></div>
+          <select class="s-select" id="styleThemePreset" onchange="setThemePreset(this.value);refreshStyleStudio()" style="width:100%;margin-bottom:10px">
+            <option value="classic">Classic — HubSpot Command</option>
+            <option value="plum">Plum Editorial — Lavender &amp; Plum</option>
+            <option value="monday">Monday.com — Board OS (90% look)</option>
+            <option value="ocean">Nordic Ocean — Crisp Slate</option>
+          </select>
+          <div class="theme-switch" style="margin-bottom:10px">
+            <button type="button" class="theme-btn active" id="styleLight" onclick="setTheme('light');refreshStyleStudio()">Light</button>
+            <button type="button" class="theme-btn" id="styleDark" onclick="setTheme('dark');refreshStyleStudio()">Dark</button>
+          </div>
+          <label class="lite-mode-style-row">
+            <input type="checkbox" id="styleLiteModeToggle" onchange="setLiteMode(this.checked)">
+            <span><strong>Performance / Lite Mode</strong> — disable blurs, heavy shadows &amp; glow animations</span>
+          </label>
+        </div>
+
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Accent Hue</span><span class="rval" id="hueVal">12°</span></div>
+          <div class="hue-row"><input type="range" id="hueRange" min="0" max="360" value="12" oninput="previewStyle()"><span class="hue-preview" id="huePreview"></span></div>
+          <div class="hue-presets">
+            <button type="button" title="Orange" onclick="setHue(12)" style="--p:12"></button>
+            <button type="button" title="Blue" onclick="setHue(210)" style="--p:210"></button>
+            <button type="button" title="Green" onclick="setHue(145)" style="--p:145"></button>
+            <button type="button" title="Purple" onclick="setHue(275)" style="--p:275"></button>
+            <button type="button" title="Red" onclick="setHue(350)" style="--p:350"></button>
+            <button type="button" title="Amber" onclick="setHue(35)" style="--p:35"></button>
+          </div>
+        </div>
+
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Typography, Spacing &amp; Corners</span></div>
+          <div class="ss-layout-grid">
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Title font size <span class="rval" id="titleFsVal">18px</span></label>
+              <input type="range" id="titleFsRange" min="14" max="30" value="18" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Body font size <span class="rval" id="bodyFsVal">14px</span></label>
+              <input type="range" id="bodyFsRange" min="12" max="18" value="14" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Card radius <span class="rval" id="radiusCardVal">16px</span></label>
+              <input type="range" id="radiusCardRange" min="2" max="26" value="16" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Panel radius <span class="rval" id="radiusPanelVal">18px</span></label>
+              <input type="range" id="radiusPanelRange" min="2" max="28" value="18" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Page padding <span class="rval" id="pagePadVal">28px</span></label>
+              <input type="range" id="pagePadRange" min="10" max="44" value="28" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Section gap <span class="rval" id="sectionGapVal">20px</span></label>
+              <input type="range" id="sectionGapRange" min="8" max="36" value="20" oninput="previewStyle()">
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">UI Font</label>
+              <select class="s-select" id="ssFontUi" onchange="previewStyle()">
+                <option value="">Theme default (Roboto)</option>
+                <option value="system-ui, -apple-system, 'Segoe UI', sans-serif">System UI</option>
+                <option value="'Inter', system-ui, sans-serif">Inter / Clean Sans</option>
+                <option value="Georgia, 'Times New Roman', serif">Georgia Serif</option>
+                <option value="'Roboto Mono', ui-monospace, monospace">Monospace UI</option>
+              </select>
+            </div>
+            <div class="ss-range-item">
+              <label class="field-label mt-0">Code / Mono Font</label>
+              <select class="s-select" id="ssFontMono" onchange="previewStyle()">
+                <option value="">Theme default (Roboto Mono)</option>
+                <option value="ui-monospace, SFMono-Regular, Menlo, monospace">System Mono</option>
+                <option value="'Courier New', Courier, monospace">Courier New</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="ss-preview-strip">
+          <div>
+            <div class="sample-title" style="font-size:var(--title-fs);color:var(--title-color);font-weight:700">Aa — Task Title Preview</div>
+            <div class="sample-body" style="font-size:var(--body-fs);color:var(--text)">Body text preview with live contrast. <span style="color:var(--muted)">Muted note 01234</span></div>
+          </div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="bs-alert-danger bs-alert-flag" style="padding:4px 8px">Critical</span>
+            <span class="bs-alert-warning bs-alert-flag" style="padding:4px 8px">Warning</span>
+            <button type="button" class="dv-btn primary" style="pointer-events:none">Button</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Colors & Surfaces -->
+      <div class="ss-panel" id="ssPanel_colors" hidden>
+        <div class="ss-search-row">
+          <input type="search" class="ss-search" id="ssSearchColors" placeholder="Search any color, surface, border, or text variable…" oninput="renderStyleTokenEditors()">
+          <button type="button" class="dv-btn" onclick="document.getElementById('ssSearchColors').value='';renderStyleTokenEditors()">Clear</button>
+        </div>
+        <div id="ssTokensColorsHost"></div>
+      </div>
+
+      <!-- Tab 3: Status & Alerts -->
+      <div class="ss-panel" id="ssPanel_status" hidden>
+        <div class="ss-search-row">
+          <input type="search" class="ss-search" id="ssSearchStatus" placeholder="Search status, feedback, or alert variables…" oninput="renderStyleTokenEditors()">
+          <button type="button" class="dv-btn" onclick="document.getElementById('ssSearchStatus').value='';renderStyleTokenEditors()">Clear</button>
+        </div>
+        <div id="ssTokensStatusHost"></div>
+      </div>
+
+      <!-- Tab 4: Saved Themes & Import/Export -->
+      <div class="ss-panel" id="ssPanel_themes" hidden>
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Save Current Theme</span></div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <input type="text" class="ss-search" id="ssSaveThemeName" placeholder="e.g. Emerald Midnight or Client Brand" maxlength="48">
+            <button type="button" class="dv-btn primary" onclick="saveNamedThemePreset()">Save Theme</button>
+          </div>
+          <div class="ss-saved-list" id="ssSavedThemesHost"></div>
+        </div>
+
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Export / Copy</span></div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <button type="button" class="dv-btn" onclick="exportStyleJson()">Download Theme (.json)</button>
+            <button type="button" class="dv-btn" onclick="copyStyleCssSnippet()">Copy CSS Variables</button>
+          </div>
+        </div>
+
+        <div class="ss-group">
+          <div class="ss-group-title"><span>Import Theme JSON</span></div>
+          <div class="d-flex align-items-center gap-2 flex-wrap mb-2">
+            <label class="dv-btn" style="cursor:pointer;margin:0">Upload .json File<input type="file" accept=".json,application/json" hidden onchange="importStyleJsonFile(this)"></label>
+            <button type="button" class="dv-btn primary" onclick="importStyleJsonText()">Apply Pasted JSON</button>
+          </div>
+          <textarea class="ss-json-area" id="ssImportJsonInput" placeholder='Paste exported theme JSON here to preview &amp; apply…'></textarea>
+        </div>
+      </div>
+    </div>
+
+    <div class="ss-footer">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="btn-cancel" onclick="resetStyle()">Reset Everything</button>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="btn-cancel" onclick="discardStyle();closeModal('styleOverlay')">Cancel</button>
+        <button type="button" class="btn-save" onclick="saveStyle()">Save &amp; Apply</button>
+      </div>
+    </div>
   </div>
 </div>
 

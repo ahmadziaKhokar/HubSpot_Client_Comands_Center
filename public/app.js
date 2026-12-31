@@ -22,7 +22,23 @@ const COL_KEY = 'hubCols';
 const COL_COLOR_KEY = 'hubColColors';
 const CUSTOM_COL_KEY = 'hubCustomCols';
 const STYLE_KEY = 'hubStyle';
-const DEFAULT_STYLE = { theme: 'classic', mode: 'light', hue: 12, titleFs: 18, bodyFs: 14, textColor: null, titleColor: null };
+const SAVED_THEMES_KEY = 'hubSavedThemesV1';
+const DEFAULT_STYLE = {
+  theme: 'classic',
+  mode: 'light',
+  hue: 12,
+  titleFs: 18,
+  bodyFs: 14,
+  radiusCard: 16,
+  radiusPanel: 18,
+  pagePad: 28,
+  sectionGap: 20,
+  fontUi: '',
+  fontMono: '',
+  textColor: null,
+  titleColor: null,
+  overrides: { light: {}, dark: {} },
+};
 
 const STATUS_LABEL = {
   queue: 'Backlog',
@@ -156,14 +172,14 @@ let assetUploadTargetTaskId = null;
 let assetUploadTargetClient = null;
 const MAX_INLINE_ASSET_BYTES = 1200 * 1024; // ~1.2 MB safe localStorage cap per file
 const NEON_SPECTRUM = [
-  '#00f0ff', // electric cyan
-  '#ff2cf7', // neon magenta
-  '#39ff14', // plasma lime
-  '#ffbe0b', // solar amber
-  '#a855f7', // hyper violet
-  '#ff3b6b', // laser coral
-  '#00ffa3', // aurora mint
-  '#3898ff', // electric blue
+  '#64748b', // slate
+  '#64748b', // slate
+  '#22c55e', // green
+  '#64748b', // slate
+  '#64748b', // slate
+  '#64748b', // slate
+  '#22c55e', // green
+  '#64748b', // slate
 ];
 
 // App Lock (strictly local-only — NEVER synced to Sheets/Excel, NEVER stores plaintext password)
@@ -1162,6 +1178,9 @@ function showAppShell(user) {
   if (screen) screen.hidden = true;
   if (app) app.hidden = false;
   updateConnectionControls(user);
+  if (typeof maybeShowFirstStartDemo === 'function') {
+    setTimeout(() => maybeShowFirstStartDemo(), 180);
+  }
 }
 
 function enterLocalMode(reason = 'manual') {
@@ -1388,17 +1407,9 @@ function setThemePreset(preset) {
   const nextPreset = normalizeThemePreset(preset);
   STYLE.theme = nextPreset;
   const mode = normalizeTheme(STYLE.mode);
-  applyThemeAttributes(nextPreset, mode);
-  syncThemeControlsUI(nextPreset, mode);
-  try {
-    localStorage.setItem('hubThemePreset', nextPreset);
-    const saved = JSON.parse(localStorage.getItem(STYLE_KEY) || '{}');
-    if (saved && typeof saved === 'object') {
-      saved.theme = nextPreset;
-      saved.mode = mode;
-      localStorage.setItem(STYLE_KEY, JSON.stringify(saved));
-    }
-  } catch {}
+  if (STYLE_DRAFT) STYLE_DRAFT.theme = nextPreset;
+  applyStyle({ ...STYLE, theme: nextPreset, mode }, true);
+  if (currentView === 'board' && typeof renderBoard === 'function') renderBoard();
   if (currentView === 'flowchart' && typeof drawFlowchartWires === 'function') {
     requestAnimationFrame(drawFlowchartWires);
   }
@@ -1414,18 +1425,234 @@ function setTheme(t) {
   const theme = normalizeThemePreset(STYLE.theme || localStorage.getItem('hubThemePreset'));
   STYLE.mode = mode;
   STYLE.theme = theme;
-  applyThemeAttributes(theme, mode);
-  syncThemeControlsUI(theme, mode);
-  try {
-    localStorage.setItem('hubTheme', mode);
-    localStorage.setItem('hubThemePreset', theme);
-    const saved = JSON.parse(localStorage.getItem(STYLE_KEY) || '{}');
-    if (saved && typeof saved === 'object') {
-      saved.mode = mode;
-      saved.theme = theme;
-      localStorage.setItem(STYLE_KEY, JSON.stringify(saved));
-    }
-  } catch {}
+  if (STYLE_DRAFT) {
+    STYLE_DRAFT.mode = mode;
+    STYLE_DRAFT.theme = theme;
+  }
+  applyStyle({ ...STYLE, theme, mode }, true);
+}
+
+const ALLOWED_UI_FONTS = [
+  '',
+  "system-ui, -apple-system, 'Segoe UI', sans-serif",
+  "'Inter', system-ui, sans-serif",
+  "Georgia, 'Times New Roman', serif",
+  "'Roboto Mono', ui-monospace, monospace",
+];
+const ALLOWED_MONO_FONTS = [
+  '',
+  "ui-monospace, SFMono-Regular, Menlo, monospace",
+  "'Courier New', Courier, monospace",
+];
+
+const STYLE_TOKEN_GROUPS = [
+  {
+    id: 'brand',
+    tab: 'colors',
+    title: 'Brand & Hover',
+    tokens: [
+      { var: '--brand', label: 'Primary Brand' },
+      { var: '--brand-2', label: 'Brand Secondary' },
+      { var: '--brand-hover-bg', label: 'Brand Hover Bg' },
+      { var: '--brand-hover-ink', label: 'Brand Hover Text' },
+      { var: '--brand-soft', label: 'Brand Soft Tint', alpha: true },
+      { var: '--hover-neon', label: 'Hover Highlight (Green Neon)' },
+      { var: '--hover-neon-soft', label: 'Hover Soft Tint', alpha: true },
+    ],
+  },
+  {
+    id: 'surfaces',
+    tab: 'colors',
+    title: 'Surfaces & Chrome',
+    tokens: [
+      { var: '--bg', label: 'App Background' },
+      { var: '--panel', label: 'Panel Surface', alpha: true },
+      { var: '--panel-2', label: 'Secondary Panel', alpha: true },
+      { var: '--surface', label: 'Solid Card Surface' },
+      { var: '--surface-2', label: 'Alternate Surface', alpha: true },
+      { var: '--sidebar-bg', label: 'Sidebar Background', fallbackVar: '--surface', flag: 'customSidebar' },
+      { var: '--topbar-bg', label: 'Topbar Background', fallbackVar: '--surface', flag: 'customTopbar' },
+      { var: '--glass-strong', label: 'Modal / Popover Surface', alpha: true },
+      { var: '--sel', label: 'Selected Row / Item', alpha: true },
+      { var: '--hover', label: 'Row Hover Fill', alpha: true },
+    ],
+  },
+  {
+    id: 'borders',
+    tab: 'colors',
+    title: 'Borders & Lines',
+    tokens: [
+      { var: '--line', label: 'Subtle Divider Line', alpha: true },
+      { var: '--border', label: 'Input / Strong Border', alpha: true },
+      { var: '--glass-border', label: 'Card / Glass Border', alpha: true },
+      { var: '--glass-line', label: 'Inner Glass Line', alpha: true },
+    ],
+  },
+  {
+    id: 'text',
+    tab: 'colors',
+    title: 'Typography & Text',
+    tokens: [
+      { var: '--title-color', label: 'Title Text' },
+      { var: '--text', label: 'Body Text' },
+      { var: '--ink', label: 'Headings / Ink' },
+      { var: '--sub', label: 'Secondary Text' },
+      { var: '--muted', label: 'Muted / Helper Text' },
+    ],
+  },
+  {
+    id: 'statuses',
+    tab: 'status',
+    title: 'Task Column & Status Colors',
+    tokens: [
+      { var: '--c-backlog', label: 'Backlog' },
+      { var: '--c-next', label: 'Next' },
+      { var: '--c-progress', label: 'In Progress' },
+      { var: '--c-review', label: 'Revision / Review' },
+      { var: '--c-blocked', label: 'Blocked' },
+      { var: '--c-done', label: 'Done' },
+    ],
+  },
+  {
+    id: 'feedback',
+    tab: 'status',
+    title: 'Semantic Feedback',
+    tokens: [
+      { var: '--ok', label: 'Success / OK' },
+      { var: '--ok-soft', label: 'Success Soft Bg', alpha: true },
+      { var: '--warn', label: 'Warning' },
+      { var: '--warn-soft', label: 'Warning Soft Bg', alpha: true },
+      { var: '--danger', label: 'Danger / Error' },
+      { var: '--danger-soft', label: 'Danger Soft Bg', alpha: true },
+    ],
+  },
+  {
+    id: 'alerts',
+    tab: 'status',
+    title: 'Bootstrap Critical Alert Cards',
+    tokens: [
+      { var: '--bs-danger-bg', label: 'Danger Alert Bg' },
+      { var: '--bs-danger-border', label: 'Danger Alert Border' },
+      { var: '--bs-danger-text', label: 'Danger Alert Text' },
+      { var: '--bs-warn-bg', label: 'Warning Alert Bg' },
+      { var: '--bs-warn-border', label: 'Warning Alert Border' },
+      { var: '--bs-warn-text', label: 'Warning Alert Text' },
+    ],
+  },
+];
+
+const ALL_STYLE_TOKENS = STYLE_TOKEN_GROUPS.flatMap((g) => g.tokens);
+const ALL_STYLE_TOKEN_VARS = new Set(ALL_STYLE_TOKENS.map((t) => t.var));
+
+let STYLE_DRAFT = null;
+let styleActiveTab = 'preset';
+
+function sanitizeColorCssValue(raw) {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim();
+  if (!v || v.length > 64) return null;
+  if (/^#[0-9a-f]{3}$/i.test(v)) {
+    return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`.toLowerCase();
+  }
+  if (/^#[0-9a-f]{6}$/i.test(v) || /^#[0-9a-f]{8}$/i.test(v)) return v.toLowerCase();
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(v)) return v;
+  if (/^hsla?\(\s*\d{1,3}(?:\.\d+)?\s*,\s*\d{1,3}(?:\.\d+)?%\s*,\s*\d{1,3}(?:\.\d+)?%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(v)) return v;
+  return null;
+}
+
+function sanitizeFontChoice(raw, allowList) {
+  return typeof raw === 'string' && allowList.includes(raw) ? raw : '';
+}
+
+function sanitizeOverridesMap(obj) {
+  const out = {};
+  if (!obj || typeof obj !== 'object') return out;
+  Object.keys(obj).forEach((k) => {
+    if (!ALL_STYLE_TOKEN_VARS.has(k)) return;
+    const clean = sanitizeColorCssValue(obj[k]);
+    if (clean) out[k] = clean;
+  });
+  return out;
+}
+
+function cloneStyleObj(s) {
+  return {
+    theme: normalizeThemePreset(s?.theme || 'classic'),
+    mode: normalizeTheme(s?.mode),
+    hue: clampNum(s?.hue, 0, 360, 12),
+    titleFs: clampNum(s?.titleFs, 14, 30, 18),
+    bodyFs: clampNum(s?.bodyFs, 12, 18, 14),
+    radiusCard: clampNum(s?.radiusCard, 2, 26, 16),
+    radiusPanel: clampNum(s?.radiusPanel, 2, 28, 18),
+    pagePad: clampNum(s?.pagePad, 10, 44, 28),
+    sectionGap: clampNum(s?.sectionGap, 8, 36, 20),
+    fontUi: sanitizeFontChoice(s?.fontUi, ALLOWED_UI_FONTS),
+    fontMono: sanitizeFontChoice(s?.fontMono, ALLOWED_MONO_FONTS),
+    textColor: hexOrNull(s?.textColor),
+    titleColor: hexOrNull(s?.titleColor),
+    overrides: {
+      light: sanitizeOverridesMap(s?.overrides?.light),
+      dark: sanitizeOverridesMap(s?.overrides?.dark),
+    },
+  };
+}
+
+function parseColorToHexAlpha(val) {
+  const clean = String(val || '').trim();
+  const h6 = clean.match(/^#([0-9a-f]{6})$/i);
+  if (h6) return { hex: `#${h6[1].toLowerCase()}`, alpha: 1 };
+  const h8 = clean.match(/^#([0-9a-f]{6})([0-9a-f]{2})$/i);
+  if (h8) return { hex: `#${h8[1].toLowerCase()}`, alpha: Math.round((parseInt(h8[2], 16) / 255) * 100) / 100 };
+  const h3 = clean.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+  if (h3) return { hex: `#${h3[1]}${h3[1]}${h3[2]}${h3[2]}${h3[3]}${h3[3]}`.toLowerCase(), alpha: 1 };
+  const rgba = clean.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (rgba) {
+    const r = Math.min(255, +rgba[1]).toString(16).padStart(2, '0');
+    const g = Math.min(255, +rgba[2]).toString(16).padStart(2, '0');
+    const b = Math.min(255, +rgba[3]).toString(16).padStart(2, '0');
+    const a = rgba[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(rgba[4]))) : 1;
+    return { hex: `#${r}${g}${b}`, alpha: Math.round(a * 100) / 100 };
+  }
+  const hsl = clean.match(/^hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (hsl) {
+    const hh = ((parseFloat(hsl[1]) % 360) + 360) % 360;
+    const ss = Math.max(0, Math.min(100, parseFloat(hsl[2]))) / 100;
+    const ll = Math.max(0, Math.min(100, parseFloat(hsl[3]))) / 100;
+    const a = hsl[4] !== undefined ? Math.max(0, Math.min(1, parseFloat(hsl[4]))) : 1;
+    const c = (1 - Math.abs(2 * ll - 1)) * ss;
+    const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+    const m = ll - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (hh < 60) { r = c; g = x; }
+    else if (hh < 120) { r = x; g = c; }
+    else if (hh < 180) { g = c; b = x; }
+    else if (hh < 240) { g = x; b = c; }
+    else if (hh < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    const toHex = (n) => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+    return { hex: `#${toHex(r)}${toHex(g)}${toHex(b)}`, alpha: Math.round(a * 100) / 100 };
+  }
+  return { hex: '#181c24', alpha: 1 };
+}
+
+function hexAlphaToCss(hex, alpha) {
+  const h = sanitizeColorCssValue(hex) || '#181c24';
+  const a = Math.max(0, Math.min(1, Number(alpha)));
+  if (a >= 0.999) return h;
+  const m = h.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+  if (!m) return h;
+  return `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, ${Math.round(a * 100) / 100})`;
+}
+
+function clearManagedStyleVars(root) {
+  ALL_STYLE_TOKENS.forEach((t) => root.style.removeProperty(t.var));
+  root.style.removeProperty('--hover-neon-glow');
+  root.style.removeProperty('--font-ui');
+  root.style.removeProperty('--font-display');
+  root.style.removeProperty('--font-mono');
+  delete root.dataset.customSidebar;
+  delete root.dataset.customTopbar;
+  delete root.dataset.customHover;
 }
 
 function loadStyle() {
@@ -1437,43 +1664,57 @@ function loadStyle() {
     if (raw) {
       const s = JSON.parse(raw);
       const migratedPreset = s.mode === 'plum' ? 'plum' : (s.theme || localStorage.getItem('hubThemePreset') || legacyTheme || 'classic');
-      return {
-        theme: normalizeThemePreset(migratedPreset),
-        mode: s.mode === 'dark' ? 'dark' : 'light',
-        hue: clampNum(s.hue, 0, 360, 12),
-        titleFs: clampNum(s.titleFs, 14, 30, 18),
-        bodyFs: clampNum(s.bodyFs, 12, 18, 14),
-        textColor: hexOrNull(s.textColor),
-        titleColor: hexOrNull(s.titleColor),
-      };
+      const mode = s.mode === 'dark' ? 'dark' : 'light';
+      const base = cloneStyleObj({ ...s, theme: migratedPreset, mode });
+      // Migrate legacy textColor / titleColor into current mode overrides if not already set
+      if (base.textColor && !base.overrides[mode]['--text']) base.overrides[mode]['--text'] = base.textColor;
+      if (base.titleColor && !base.overrides[mode]['--title-color']) base.overrides[mode]['--title-color'] = base.titleColor;
+      return base;
     }
   } catch {}
-  return {
+  return cloneStyleObj({
     ...DEFAULT_STYLE,
     theme: normalizeThemePreset(localStorage.getItem('hubThemePreset') || legacyTheme || 'classic'),
     mode: localStorage.getItem('hubTheme') === 'dark' ? 'dark' : 'light',
-  };
+  });
 }
 
 function applyStyle(s, persist) {
-  STYLE = {
-    theme: normalizeThemePreset(s.theme || STYLE.theme || 'classic'),
-    mode: normalizeTheme(s.mode),
-    hue: clampNum(s.hue, 0, 360, 12),
-    titleFs: clampNum(s.titleFs, 14, 30, 18),
-    bodyFs: clampNum(s.bodyFs, 12, 18, 14),
-    textColor: hexOrNull(s.textColor),
-    titleColor: hexOrNull(s.titleColor),
-  };
+  STYLE = cloneStyleObj(s);
   const root = document.documentElement;
+  applyThemeAttributes(STYLE.theme, STYLE.mode);
+  clearManagedStyleVars(root);
+
   root.style.setProperty('--hue', STYLE.hue);
   root.style.setProperty('--title-fs', `${STYLE.titleFs}px`);
   root.style.setProperty('--body-fs', `${STYLE.bodyFs}px`);
-  if (STYLE.textColor) root.style.setProperty('--text', STYLE.textColor);
-  else root.style.removeProperty('--text');
-  if (STYLE.titleColor) root.style.setProperty('--title-color', STYLE.titleColor);
-  else root.style.removeProperty('--title-color');
-  applyThemeAttributes(STYLE.theme, STYLE.mode);
+  root.style.setProperty('--radius-card', `${STYLE.radiusCard}px`);
+  root.style.setProperty('--radius-panel', `${STYLE.radiusPanel}px`);
+  root.style.setProperty('--page-pad', `${STYLE.pagePad}px`);
+  root.style.setProperty('--section-gap', `${STYLE.sectionGap}px`);
+
+  if (STYLE.fontUi) {
+    root.style.setProperty('--font-ui', STYLE.fontUi);
+    root.style.setProperty('--font-display', STYLE.fontUi);
+  }
+  if (STYLE.fontMono) {
+    root.style.setProperty('--font-mono', STYLE.fontMono);
+  }
+
+  const modeOv = STYLE.overrides[STYLE.mode] || {};
+  Object.keys(modeOv).forEach((varName) => {
+    const val = sanitizeColorCssValue(modeOv[varName]);
+    if (!val) return;
+    root.style.setProperty(varName, val);
+    if (varName === '--sidebar-bg') root.dataset.customSidebar = '1';
+    if (varName === '--topbar-bg') root.dataset.customTopbar = '1';
+    if (varName === '--hover-neon') {
+      root.dataset.customHover = '1';
+      const parsed = parseColorToHexAlpha(val);
+      root.style.setProperty('--hover-neon-glow', `0 0 0 1px ${hexAlphaToCss(parsed.hex, 0.44)}, 0 0 14px ${hexAlphaToCss(parsed.hex, 0.28)}`);
+    }
+  });
+
   syncThemeControlsUI(STYLE.theme, STYLE.mode);
   if (persist) {
     try {
@@ -1484,75 +1725,437 @@ function applyStyle(s, persist) {
   }
 }
 
+function getActiveStyleDraft() {
+  if (!STYLE_DRAFT) STYLE_DRAFT = cloneStyleObj(STYLE);
+  return STYLE_DRAFT;
+}
+
+function applyDraftLive() {
+  const d = getActiveStyleDraft();
+  const root = document.documentElement;
+  applyThemeAttributes(d.theme, d.mode);
+  clearManagedStyleVars(root);
+  root.style.setProperty('--hue', d.hue);
+  root.style.setProperty('--title-fs', `${d.titleFs}px`);
+  root.style.setProperty('--body-fs', `${d.bodyFs}px`);
+  root.style.setProperty('--radius-card', `${d.radiusCard}px`);
+  root.style.setProperty('--radius-panel', `${d.radiusPanel}px`);
+  root.style.setProperty('--page-pad', `${d.pagePad}px`);
+  root.style.setProperty('--section-gap', `${d.sectionGap}px`);
+  if (d.fontUi) {
+    root.style.setProperty('--font-ui', d.fontUi);
+    root.style.setProperty('--font-display', d.fontUi);
+  }
+  if (d.fontMono) root.style.setProperty('--font-mono', d.fontMono);
+  const modeOv = d.overrides[d.mode] || {};
+  Object.keys(modeOv).forEach((varName) => {
+    const val = sanitizeColorCssValue(modeOv[varName]);
+    if (!val) return;
+    root.style.setProperty(varName, val);
+    if (varName === '--sidebar-bg') root.dataset.customSidebar = '1';
+    if (varName === '--topbar-bg') root.dataset.customTopbar = '1';
+    if (varName === '--hover-neon') {
+      root.dataset.customHover = '1';
+      const parsed = parseColorToHexAlpha(val);
+      root.style.setProperty('--hover-neon-glow', `0 0 0 1px ${hexAlphaToCss(parsed.hex, 0.44)}, 0 0 14px ${hexAlphaToCss(parsed.hex, 0.28)}`);
+    }
+  });
+  syncThemeControlsUI(d.theme, d.mode);
+}
+
 function themeVar(name) {
   return (getComputedStyle(document.documentElement).getPropertyValue(name) || '').trim() || '#181c24';
 }
-function setPicker(id, hex, fallback) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.value = hex || fallback || '#181c24';
-  el.dataset.custom = hex ? '1' : '0';
-}
-function getPicker(id) {
-  const el = document.getElementById(id);
-  return el && el.dataset.custom === '1' ? el.value : null;
-}
-function clearTitleColor() { setPicker('titleColor', null, themeVar('--text')); previewStyle(); }
-function clearBodyColor() { setPicker('bodyColor', null, themeVar('--text')); previewStyle(); }
-function previewStyle() {
-  const h = +document.getElementById('hueRange').value;
-  const t = +document.getElementById('titleFsRange').value;
-  const b = +document.getElementById('bodyFsRange').value;
-  document.getElementById('hueVal').textContent = `${h}°`;
-  document.getElementById('titleFsVal').textContent = `${t}px`;
-  document.getElementById('bodyFsVal').textContent = `${b}px`;
-  document.getElementById('huePreview').style.background = `hsl(${h},92%,56%)`;
-  document.getElementById('titleColorVal').textContent = getPicker('titleColor') || 'Theme default';
-  document.getElementById('bodyColorVal').textContent = getPicker('bodyColor') || 'Theme default';
+function getBaseComputedTokenColor(tok) {
   const root = document.documentElement;
-  root.style.setProperty('--hue', h);
-  root.style.setProperty('--title-fs', `${t}px`);
-  root.style.setProperty('--body-fs', `${b}px`);
-  const tc = getPicker('titleColor');
-  const bc = getPicker('bodyColor');
-  if (tc) root.style.setProperty('--title-color', tc); else root.style.removeProperty('--title-color');
-  if (bc) root.style.setProperty('--text', bc); else root.style.removeProperty('--text');
+  const prev = root.style.getPropertyValue(tok.var);
+  root.style.removeProperty(tok.var);
+  const val = (getComputedStyle(root).getPropertyValue(tok.var) || getComputedStyle(root).getPropertyValue(tok.fallbackVar || '--surface') || '#181c24').trim();
+  if (prev) root.style.setProperty(tok.var, prev);
+  return val || '#181c24';
 }
-function setHue(h) { document.getElementById('hueRange').value = h; previewStyle(); }
-function discardStyle() { applyStyle(STYLE, false); }
-function openStyleModal() {
-  document.getElementById('hueRange').value = STYLE.hue;
-  document.getElementById('titleFsRange').value = STYLE.titleFs;
-  document.getElementById('bodyFsRange').value = STYLE.bodyFs;
-  syncThemeControlsUI(STYLE.theme || 'classic', STYLE.mode);
-  setPicker('titleColor', STYLE.titleColor, themeVar('--title-color'));
-  setPicker('bodyColor', STYLE.textColor, themeVar('--text'));
+
+function setStyleTab(tabId) {
+  styleActiveTab = ['preset', 'colors', 'status', 'themes'].includes(tabId) ? tabId : 'preset';
+  document.querySelectorAll('#styleOverlay .ss-tab').forEach((btn) => {
+    const active = btn.dataset.ssTab === styleActiveTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  ['preset', 'colors', 'status', 'themes'].forEach((id) => {
+    const panel = document.getElementById(`ssPanel_${id}`);
+    if (panel) panel.hidden = id !== styleActiveTab;
+  });
+  if (styleActiveTab === 'colors' || styleActiveTab === 'status') renderStyleTokenEditors();
+  if (styleActiveTab === 'themes') renderSavedThemesList();
+}
+
+function updateStyleStatusHeader() {
+  const d = getActiveStyleDraft();
+  const badge = document.getElementById('ssEditingBadge');
+  const countEl = document.getElementById('ssOverrideCount');
+  if (badge) badge.textContent = `Editing: ${d.mode === 'dark' ? 'Dark' : 'Light'} Mode`;
+  if (countEl) {
+    const n = Object.keys(d.overrides[d.mode] || {}).length;
+    countEl.textContent = n === 1 ? '1 custom override' : `${n} custom overrides`;
+  }
+}
+
+function syncStyleLayoutInputsFromDraft() {
+  const d = getActiveStyleDraft();
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  setVal('styleThemePreset', d.theme);
+  setVal('hueRange', d.hue);
+  setVal('titleFsRange', d.titleFs);
+  setVal('bodyFsRange', d.bodyFs);
+  setVal('radiusCardRange', d.radiusCard);
+  setVal('radiusPanelRange', d.radiusPanel);
+  setVal('pagePadRange', d.pagePad);
+  setVal('sectionGapRange', d.sectionGap);
+  setVal('ssFontUi', d.fontUi || '');
+  setVal('ssFontMono', d.fontMono || '');
+  const liteEl = document.getElementById('styleLiteModeToggle');
+  if (liteEl && typeof isLiteModeEnabled === 'function') liteEl.checked = isLiteModeEnabled();
+  const txt = (id, s) => { const el = document.getElementById(id); if (el) el.textContent = s; };
+  txt('hueVal', `${d.hue}°`);
+  txt('titleFsVal', `${d.titleFs}px`);
+  txt('bodyFsVal', `${d.bodyFs}px`);
+  txt('radiusCardVal', `${d.radiusCard}px`);
+  txt('radiusPanelVal', `${d.radiusPanel}px`);
+  txt('pagePadVal', `${d.pagePad}px`);
+  txt('sectionGapVal', `${d.sectionGap}px`);
+  const hp = document.getElementById('huePreview');
+  if (hp) hp.style.background = `hsl(${d.hue},92%,56%)`;
+  updateStyleStatusHeader();
+}
+
+function previewStyle() {
+  const d = getActiveStyleDraft();
+  const getNum = (id, min, max, def) => {
+    const el = document.getElementById(id);
+    return el ? clampNum(el.value, min, max, def) : def;
+  };
+  d.theme = normalizeThemePreset(document.getElementById('styleThemePreset')?.value || d.theme);
+  d.hue = getNum('hueRange', 0, 360, d.hue);
+  d.titleFs = getNum('titleFsRange', 14, 30, d.titleFs);
+  d.bodyFs = getNum('bodyFsRange', 12, 18, d.bodyFs);
+  d.radiusCard = getNum('radiusCardRange', 2, 26, d.radiusCard);
+  d.radiusPanel = getNum('radiusPanelRange', 2, 28, d.radiusPanel);
+  d.pagePad = getNum('pagePadRange', 10, 44, d.pagePad);
+  d.sectionGap = getNum('sectionGapRange', 8, 36, d.sectionGap);
+  d.fontUi = sanitizeFontChoice(document.getElementById('ssFontUi')?.value || '', ALLOWED_UI_FONTS);
+  d.fontMono = sanitizeFontChoice(document.getElementById('ssFontMono')?.value || '', ALLOWED_MONO_FONTS);
+  syncStyleLayoutInputsFromDraft();
+  applyDraftLive();
+}
+
+function refreshStyleStudio() {
+  const d = getActiveStyleDraft();
+  d.theme = normalizeThemePreset(STYLE.theme || d.theme);
+  d.mode = normalizeTheme(STYLE.mode);
+  syncStyleLayoutInputsFromDraft();
+  applyDraftLive();
+  renderStyleTokenEditors();
+}
+
+function setHue(h) {
+  const el = document.getElementById('hueRange');
+  if (el) el.value = h;
   previewStyle();
+}
+
+function setStyleTokenOverride(varName, value) {
+  if (!ALL_STYLE_TOKEN_VARS.has(varName)) return;
+  const d = getActiveStyleDraft();
+  const clean = sanitizeColorCssValue(value);
+  if (!clean) return;
+  d.overrides[d.mode][varName] = clean;
+  applyDraftLive();
+  updateStyleStatusHeader();
+  const safeId = varName.replace(/[^a-z0-9]/gi, '_');
+  const card = document.getElementById(`sst_${safeId}`);
+  const hexEl = document.getElementById(`ssh_${safeId}`);
+  const pickEl = document.getElementById(`ssp_${safeId}`);
+  const alphaEl = document.getElementById(`ssa_${safeId}`);
+  const alphaLbl = document.getElementById(`ssal_${safeId}`);
+  const parsed = parseColorToHexAlpha(clean);
+  if (card) card.classList.add('is-custom');
+  if (hexEl && document.activeElement !== hexEl) hexEl.value = clean;
+  if (pickEl && document.activeElement !== pickEl) pickEl.value = parsed.hex;
+  if (alphaEl && document.activeElement !== alphaEl) alphaEl.value = Math.round(parsed.alpha * 100);
+  if (alphaLbl) alphaLbl.textContent = `${Math.round(parsed.alpha * 100)}%`;
+}
+
+function onStyleTokenPickerInput(varName, hexVal) {
+  const tok = ALL_STYLE_TOKENS.find((t) => t.var === varName);
+  const safeId = varName.replace(/[^a-z0-9]/gi, '_');
+  const alphaEl = document.getElementById(`ssa_${safeId}`);
+  const alpha = tok?.alpha && alphaEl ? (clampNum(alphaEl.value, 0, 100, 100) / 100) : 1;
+  setStyleTokenOverride(varName, hexAlphaToCss(hexVal, alpha));
+}
+
+function onStyleTokenAlphaInput(varName, alphaPct) {
+  const safeId = varName.replace(/[^a-z0-9]/gi, '_');
+  const pickEl = document.getElementById(`ssp_${safeId}`);
+  const hex = pickEl ? pickEl.value : '#181c24';
+  setStyleTokenOverride(varName, hexAlphaToCss(hex, clampNum(alphaPct, 0, 100, 100) / 100));
+}
+
+function onStyleTokenHexInput(varName, raw) {
+  const clean = sanitizeColorCssValue(raw);
+  if (!clean) return;
+  setStyleTokenOverride(varName, clean);
+}
+
+function resetStyleTokenOverride(varName) {
+  const d = getActiveStyleDraft();
+  delete d.overrides[d.mode][varName];
+  applyDraftLive();
+  updateStyleStatusHeader();
+  renderStyleTokenEditors();
+}
+
+function resetCurrentModeOverrides() {
+  const d = getActiveStyleDraft();
+  d.overrides[d.mode] = {};
+  applyDraftLive();
+  updateStyleStatusHeader();
+  renderStyleTokenEditors();
+  toast(`Reset all ${d.mode} mode colors to theme default`);
+}
+
+function copyStyleOverridesToOtherMode() {
+  const d = getActiveStyleDraft();
+  const other = d.mode === 'dark' ? 'light' : 'dark';
+  d.overrides[other] = { ...d.overrides[d.mode] };
+  toast(`Copied ${Object.keys(d.overrides[d.mode]).length} overrides to ${other} mode (click Save & Apply)`);
+}
+
+function renderStyleTokenGroupHtml(groups, query) {
+  const q = String(query || '').trim().toLowerCase();
+  const d = getActiveStyleDraft();
+  const ov = d.overrides[d.mode] || {};
+  const blocks = groups.map((g) => {
+    const items = g.tokens.filter((t) => !q || `${t.label} ${t.var} ${g.title}`.toLowerCase().includes(q));
+    if (!items.length) return '';
+    return `<div class="ss-group">
+      <div class="ss-group-title"><span>${esc(g.title)}</span><span>${items.length}</span></div>
+      <div class="ss-grid">${items.map((t) => {
+        const safeId = t.var.replace(/[^a-z0-9]/gi, '_');
+        const isCustom = Boolean(ov[t.var]);
+        const currentVal = isCustom ? ov[t.var] : getBaseComputedTokenColor(t);
+        const parsed = parseColorToHexAlpha(currentVal);
+        const alphaPct = Math.round(parsed.alpha * 100);
+        return `<div class="ss-token ${isCustom ? 'is-custom' : ''}" id="sst_${safeId}">
+          <div class="ss-token-head">
+            <span class="ss-token-label">${esc(t.label)}</span>
+            <span class="ss-token-var">${esc(t.var)}</span>
+          </div>
+          <div class="ss-picker-row">
+            <input type="color" id="ssp_${safeId}" value="${esc(parsed.hex)}" oninput="onStyleTokenPickerInput('${esc(t.var)}', this.value)" aria-label="${esc(t.label)} color">
+            <input type="text" class="ss-hex" id="ssh_${safeId}" value="${esc(currentVal)}" placeholder="${esc(t.var)}" oninput="onStyleTokenHexInput('${esc(t.var)}', this.value)" aria-label="${esc(t.label)} color value">
+            <button type="button" class="ss-reset" onclick="resetStyleTokenOverride('${esc(t.var)}')" title="Reset ${esc(t.label)} to theme default" aria-label="Reset ${esc(t.label)}">↺</button>
+          </div>
+          ${t.alpha ? `<div class="ss-alpha-row"><span>Opacity</span><input type="range" id="ssa_${safeId}" min="0" max="100" value="${alphaPct}" oninput="onStyleTokenAlphaInput('${esc(t.var)}', this.value)"><span class="mono" id="ssal_${safeId}">${alphaPct}%</span></div>` : ''}
+        </div>`;
+      }).join('')}</div>
+    </div>`;
+  }).filter(Boolean);
+  return blocks.length ? blocks.join('') : `<div class="git-empty-state">No theme variables match "${esc(q)}".</div>`;
+}
+
+function renderStyleTokenEditors() {
+  const cHost = document.getElementById('ssTokensColorsHost');
+  const sHost = document.getElementById('ssTokensStatusHost');
+  if (cHost) {
+    const q = document.getElementById('ssSearchColors')?.value || '';
+    cHost.innerHTML = renderStyleTokenGroupHtml(STYLE_TOKEN_GROUPS.filter((g) => g.tab === 'colors'), q);
+  }
+  if (sHost) {
+    const q = document.getElementById('ssSearchStatus')?.value || '';
+    sHost.innerHTML = renderStyleTokenGroupHtml(STYLE_TOKEN_GROUPS.filter((g) => g.tab === 'status'), q);
+  }
+}
+
+function loadSavedThemePresets() {
+  try {
+    const raw = localStorage.getItem(SAVED_THEMES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.slice(0, 30) : [];
+  } catch { return []; }
+}
+
+function persistSavedThemePresets(list) {
+  try { localStorage.setItem(SAVED_THEMES_KEY, JSON.stringify((list || []).slice(0, 30))); } catch {}
+}
+
+function renderSavedThemesList() {
+  const host = document.getElementById('ssSavedThemesHost');
+  if (!host) return;
+  const list = loadSavedThemePresets();
+  if (!list.length) {
+    host.innerHTML = `<div class="ov-meta-text" style="padding:6px 2px">No saved themes yet. Customize anything and save a named snapshot here.</div>`;
+    return;
+  }
+  host.innerHTML = list.map((item) => {
+    const ov = item.style?.overrides?.[item.style?.mode || 'light'] || {};
+    const sw = [ov['--bg'] || '#eef2f7', ov['--brand'] || '#f97316', ov['--hover-neon'] || '#16a34a', ov['--bs-danger-bg'] || '#f8d7da'];
+    return `<div class="ss-saved-row">
+      <div class="d-flex align-items-center gap-2 min-w-0">
+        <span class="ss-swatches">${sw.map((c) => `<span class="ss-swatch" style="background:${esc(sanitizeColorCssValue(c) || '#888')}"></span>`).join('')}</span>
+        <div class="ss-saved-meta">
+          <strong>${esc(item.name)}</strong>
+          <span>${esc(item.style?.theme || 'classic')} · ${esc(item.style?.mode || 'light')} · ${Object.keys(item.style?.overrides?.light || {}).length + Object.keys(item.style?.overrides?.dark || {}).length} overrides</span>
+        </div>
+      </div>
+      <div class="d-flex align-items-center gap-2">
+        <button type="button" class="dv-btn primary" onclick="applySavedThemePreset('${esc(item.id)}')">Apply</button>
+        <button type="button" class="dv-btn danger" onclick="deleteSavedThemePreset('${esc(item.id)}')">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function saveNamedThemePreset() {
+  const inp = document.getElementById('ssSaveThemeName');
+  const name = String(inp?.value || '').trim();
+  if (!name) { toast('Enter a name for this theme first'); inp?.focus(); return; }
+  const list = loadSavedThemePresets();
+  list.unshift({
+    id: `thm-${Date.now().toString(36)}`,
+    name: name.slice(0, 48),
+    savedAt: new Date().toISOString(),
+    style: cloneStyleObj(getActiveStyleDraft()),
+  });
+  persistSavedThemePresets(list);
+  if (inp) inp.value = '';
+  renderSavedThemesList();
+  toast(`Saved theme "${name}"`);
+}
+
+function applySavedThemePreset(id) {
+  const found = loadSavedThemePresets().find((x) => x.id === id);
+  if (!found?.style) return;
+  STYLE_DRAFT = cloneStyleObj(found.style);
+  syncStyleLayoutInputsFromDraft();
+  applyDraftLive();
+  renderStyleTokenEditors();
+  toast(`Loaded "${found.name}" — click Save & Apply to keep`);
+}
+
+function deleteSavedThemePreset(id) {
+  const list = loadSavedThemePresets().filter((x) => x.id !== id);
+  persistSavedThemePresets(list);
+  renderSavedThemesList();
+  toast('Saved theme deleted');
+}
+
+function exportStyleJson() {
+  const payload = { version: 1, exportedAt: new Date().toISOString(), style: cloneStyleObj(getActiveStyleDraft()) };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `command-center-theme-${payload.style.theme}-${payload.style.mode}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('Theme JSON exported');
+}
+
+function copyStyleCssSnippet() {
+  const d = getActiveStyleDraft();
+  const lines = [
+    `:root {`,
+    `  --hue: ${d.hue};`,
+    `  --title-fs: ${d.titleFs}px;`,
+    `  --body-fs: ${d.bodyFs}px;`,
+    `  --radius-card: ${d.radiusCard}px;`,
+    `  --radius-panel: ${d.radiusPanel}px;`,
+    `  --page-pad: ${d.pagePad}px;`,
+    `  --section-gap: ${d.sectionGap}px;`,
+  ];
+  if (d.fontUi) lines.push(`  --font-ui: ${d.fontUi};`);
+  if (d.fontMono) lines.push(`  --font-mono: ${d.fontMono};`);
+  Object.entries(d.overrides.light || {}).forEach(([k, v]) => lines.push(`  ${k}: ${v};`));
+  lines.push(`}`);
+  if (Object.keys(d.overrides.dark || {}).length) {
+    lines.push(`html.dark {`);
+    Object.entries(d.overrides.dark).forEach(([k, v]) => lines.push(`  ${k}: ${v};`));
+    lines.push(`}`);
+  }
+  const snippet = lines.join('\n');
+  navigator.clipboard?.writeText(snippet).then(
+    () => toast('CSS variables copied to clipboard'),
+    () => showNotice(snippet, 'CSS Variables')
+  );
+}
+
+function applyImportedStyleJsonString(rawText) {
+  try {
+    const parsed = JSON.parse(String(rawText || ''));
+    const candidate = parsed?.style && typeof parsed.style === 'object' ? parsed.style : parsed;
+    if (!candidate || typeof candidate !== 'object') throw new Error('Invalid theme object');
+    STYLE_DRAFT = cloneStyleObj(candidate);
+    syncStyleLayoutInputsFromDraft();
+    applyDraftLive();
+    renderStyleTokenEditors();
+    toast('Theme imported — click Save & Apply to keep');
+  } catch (err) {
+    toast(`Invalid theme JSON: ${err?.message || 'parse error'}`);
+  }
+}
+
+function importStyleJsonText() {
+  const txt = document.getElementById('ssImportJsonInput')?.value || '';
+  if (!txt.trim()) { toast('Paste theme JSON first'); return; }
+  applyImportedStyleJsonString(txt);
+}
+
+function importStyleJsonFile(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result || '');
+    const ta = document.getElementById('ssImportJsonInput');
+    if (ta) ta.value = text;
+    applyImportedStyleJsonString(text);
+  };
+  reader.readAsText(file);
+  input.value = '';
+}
+
+function discardStyle() {
+  STYLE_DRAFT = null;
+  applyStyle(STYLE, false);
+  if (currentView === 'board' && typeof renderBoard === 'function') renderBoard();
+}
+
+function openStyleModal() {
+  STYLE_DRAFT = cloneStyleObj(STYLE);
+  syncStyleLayoutInputsFromDraft();
+  setStyleTab(styleActiveTab || 'preset');
+  renderStyleTokenEditors();
+  renderSavedThemesList();
   showModal('styleOverlay');
 }
+
 function saveStyle() {
-  const sel = document.getElementById('styleThemePreset');
-  applyStyle({
-    theme: sel ? normalizeThemePreset(sel.value) : (STYLE.theme || 'classic'),
-    mode: STYLE.mode,
-    hue: +document.getElementById('hueRange').value,
-    titleFs: +document.getElementById('titleFsRange').value,
-    bodyFs: +document.getElementById('bodyFsRange').value,
-    textColor: getPicker('bodyColor'),
-    titleColor: getPicker('titleColor'),
-  }, true);
+  const d = getActiveStyleDraft();
+  d.textColor = d.overrides[d.mode]['--text'] || null;
+  d.titleColor = d.overrides[d.mode]['--title-color'] || null;
+  applyStyle(d, true);
+  STYLE_DRAFT = null;
   closeModal('styleOverlay');
-  toast('Styling saved');
+  if (currentView === 'board' && typeof renderBoard === 'function') renderBoard();
+  toast('Custom styling saved');
 }
+
 function resetStyle() {
-  document.getElementById('hueRange').value = DEFAULT_STYLE.hue;
-  document.getElementById('titleFsRange').value = DEFAULT_STYLE.titleFs;
-  document.getElementById('bodyFsRange').value = DEFAULT_STYLE.bodyFs;
-  setPicker('titleColor', null, themeVar('--text'));
-  setPicker('bodyColor', null, themeVar('--text'));
-  setThemePreset(DEFAULT_STYLE.theme);
-  setTheme(DEFAULT_STYLE.mode);
-  previewStyle();
+  STYLE_DRAFT = cloneStyleObj(DEFAULT_STYLE);
+  syncStyleLayoutInputsFromDraft();
+  applyDraftLive();
+  renderStyleTokenEditors();
+  toast('Reset to default — click Save & Apply to save');
 }
 
 // ---------------------------------------------------------------- Columns
@@ -3171,6 +3774,10 @@ function renderClientsNav() {
         ${connBadges}
         ${badge}
       </button>
+      <div class="nav-client-acts" aria-label="Manage client ${esc(n)}">
+        <button type="button" class="nav-client-act-btn" data-client-rename="${esc(n)}" title="Rename client ${esc(n)}" aria-label="Rename client ${esc(n)}">✎</button>
+        <button type="button" class="nav-client-act-btn is-del" data-client-delete="${esc(n)}" title="Delete or archive client ${esc(n)}" aria-label="Delete client ${esc(n)}">×</button>
+      </div>
     </div>`;
   }).join('');
   nav.querySelectorAll('.nav-item[data-client]').forEach((b) => {
@@ -3192,6 +3799,211 @@ function renderClientsNav() {
       if (!['overview', 'cockpit', 'cli', 'cms-bulk', 'board', 'list', 'calendar', 'gantt', 'table', 'activity', 'docs', 'tools'].includes(currentView)) setView('cockpit');
     };
   });
+  nav.querySelectorAll('[data-client-rename]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      renameClient(btn.dataset.clientRename);
+    };
+  });
+  nav.querySelectorAll('[data-client-delete]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      deleteClient(btn.dataset.clientDelete);
+    };
+  });
+}
+
+async function renameClient(oldSlug) {
+  if (!STORE || !oldSlug) return;
+  const raw = await hubPrompt(
+    `Enter a new name or slug for "${oldSlug}". All tasks, emails, rules, docs, assets, and commands will be updated automatically.`,
+    oldSlug,
+    `Rename Client — ${oldSlug}`
+  );
+  if (raw === null) return;
+  const nextSlug = sanitizeSlug(raw);
+  if (!nextSlug || nextSlug === 'all' || nextSlug === 'unassigned') {
+    showNotice('Please enter a valid client slug (letters, numbers, and hyphens).', 'Invalid Client Name');
+    return;
+  }
+  if (nextSlug === oldSlug) return;
+  if (clientNames().some((n) => n === nextSlug)) {
+    showNotice(`A client named "${nextSlug}" already exists. Choose a different name.`, 'Duplicate Client');
+    return;
+  }
+
+  const snap = {
+    clients: JSON.parse(JSON.stringify(STORE.clients || [])),
+    tasks: JSON.parse(JSON.stringify(STORE.tasks || [])),
+    emailRules: JSON.parse(JSON.stringify(STORE.emailRules || [])),
+    emailSummaries: JSON.parse(JSON.stringify(STORE.emailSummaries || [])),
+    clientDocs: JSON.parse(JSON.stringify(STORE.clientDocs || [])),
+    clientAssets: JSON.parse(JSON.stringify(STORE.clientAssets || [])),
+    cliCommands: JSON.parse(JSON.stringify(STORE.cliCommands || [])),
+    tools: JSON.parse(JSON.stringify(STORE.tools || [])),
+    customCols: JSON.parse(JSON.stringify(CUSTOM_COLS || [])),
+    activeClient,
+    reportClient: typeof reportClient !== 'undefined' ? reportClient : 'all',
+    weeklyClient: typeof weeklyClient !== 'undefined' ? weeklyClient : 'all',
+    cockpitClient: typeof cockpitClient !== 'undefined' ? cockpitClient : null,
+  };
+
+  let matchedClient = false;
+  (STORE.clients || []).forEach((c) => {
+    if (c.slug === oldSlug) {
+      c.slug = nextSlug;
+      if (!c.name || c.name === oldSlug) c.name = nextSlug;
+      matchedClient = true;
+    }
+  });
+  if (!matchedClient) {
+    STORE.clients.push({ slug: nextSlug, name: nextSlug, hsAuthStatus: 'unknown', hsFolderLinked: false });
+  }
+  (STORE.tasks || []).forEach((t) => { if (t.client === oldSlug) t.client = nextSlug; });
+  (STORE.emailRules || []).forEach((r) => { if (r.clientSlug === oldSlug) r.clientSlug = nextSlug; });
+  (STORE.emailSummaries || []).forEach((m) => { if (m.clientSlug === oldSlug) m.clientSlug = nextSlug; });
+  (STORE.clientDocs || []).forEach((d) => { if (d.clientSlug === oldSlug) d.clientSlug = nextSlug; });
+  (STORE.clientAssets || []).forEach((a) => { if (a.clientSlug === oldSlug) a.clientSlug = nextSlug; });
+  (STORE.cliCommands || []).forEach((cmd) => { if (cmd.clientSlug === oldSlug) cmd.clientSlug = nextSlug; });
+  (STORE.tools || []).forEach((tool) => { if (tool.clientSlug === oldSlug) tool.clientSlug = nextSlug; });
+  CUSTOM_COLS.forEach((col) => { if (col.client === oldSlug) col.client = nextSlug; });
+  persistCustomCols();
+
+  if (activeClient === oldSlug) activeClient = nextSlug;
+  if (typeof reportClient !== 'undefined' && reportClient === oldSlug) reportClient = nextSlug;
+  if (typeof weeklyClient !== 'undefined' && weeklyClient === oldSlug) weeklyClient = nextSlug;
+  if (typeof cockpitClient !== 'undefined' && cockpitClient === oldSlug) cockpitClient = nextSlug;
+  if (typeof cmsBulkState !== 'undefined' && cmsBulkState.clientSlug === oldSlug) cmsBulkState.clientSlug = nextSlug;
+
+  logActivity('client', `Renamed client "${oldSlug}" → "${nextSlug}"`, nextSlug);
+  persistLocal({ triggerAutoSync: true });
+  pushUndo(`Rename client "${oldSlug}" to "${nextSlug}"`, () => {
+    STORE.clients = snap.clients;
+    STORE.tasks = snap.tasks;
+    STORE.emailRules = snap.emailRules;
+    STORE.emailSummaries = snap.emailSummaries;
+    STORE.clientDocs = snap.clientDocs;
+    STORE.clientAssets = snap.clientAssets;
+    STORE.cliCommands = snap.cliCommands;
+    STORE.tools = snap.tools;
+    CUSTOM_COLS = snap.customCols;
+    persistCustomCols();
+    activeClient = snap.activeClient;
+    if (typeof reportClient !== 'undefined') reportClient = snap.reportClient;
+    if (typeof weeklyClient !== 'undefined') weeklyClient = snap.weeklyClient;
+    if (typeof cockpitClient !== 'undefined') cockpitClient = snap.cockpitClient;
+    persistLocal({ triggerAutoSync: true });
+    renderAllUI();
+  });
+  renderAllUI();
+  toast(`Renamed "${oldSlug}" to "${nextSlug}"`, { undo: true });
+}
+
+function collectClientBundle(slug) {
+  return {
+    slug,
+    clients: JSON.parse(JSON.stringify((STORE.clients || []).filter((c) => c.slug === slug))),
+    tasks: JSON.parse(JSON.stringify((STORE.tasks || []).filter((t) => t.client === slug))),
+    emailRules: JSON.parse(JSON.stringify((STORE.emailRules || []).filter((r) => r.clientSlug === slug))),
+    emailSummaries: JSON.parse(JSON.stringify((STORE.emailSummaries || []).filter((m) => m.clientSlug === slug))),
+    clientDocs: JSON.parse(JSON.stringify((STORE.clientDocs || []).filter((d) => d.clientSlug === slug))),
+    clientAssets: JSON.parse(JSON.stringify((STORE.clientAssets || []).filter((a) => a.clientSlug === slug))),
+    cliCommands: JSON.parse(JSON.stringify((STORE.cliCommands || []).filter((cmd) => cmd.clientSlug === slug))),
+    tools: JSON.parse(JSON.stringify((STORE.tools || []).filter((tool) => tool.clientSlug === slug))),
+    customCols: JSON.parse(JSON.stringify(CUSTOM_COLS.filter((col) => col.client === slug))),
+  };
+}
+
+function removeClientDataSilent(slug) {
+  STORE.clients = (STORE.clients || []).filter((c) => c.slug !== slug);
+  STORE.tasks = (STORE.tasks || []).filter((t) => t.client !== slug);
+  STORE.emailRules = (STORE.emailRules || []).filter((r) => r.clientSlug !== slug);
+  STORE.emailSummaries = (STORE.emailSummaries || []).filter((m) => m.clientSlug !== slug);
+  if (Array.isArray(STORE.clientDocs)) STORE.clientDocs = STORE.clientDocs.filter((d) => d.clientSlug !== slug);
+  if (Array.isArray(STORE.clientAssets)) STORE.clientAssets = STORE.clientAssets.filter((a) => a.clientSlug !== slug);
+  if (Array.isArray(STORE.cliCommands)) STORE.cliCommands = STORE.cliCommands.filter((cmd) => cmd.clientSlug !== slug);
+  if (Array.isArray(STORE.tools)) STORE.tools = STORE.tools.filter((tool) => tool.clientSlug !== slug);
+  CUSTOM_COLS = CUSTOM_COLS.filter((col) => col.client !== slug);
+  persistCustomCols();
+}
+
+function restoreClientBundleSilent(bundle) {
+  if (!bundle || !bundle.slug) return;
+  ensureDocsAssetArrays();
+  const addBy = (arr, items, keyFn) => {
+    const existing = new Set(arr.map(keyFn));
+    (items || []).forEach((it) => { if (!existing.has(keyFn(it))) arr.push(JSON.parse(JSON.stringify(it))); });
+  };
+  addBy(STORE.clients, bundle.clients, (x) => x.slug);
+  addBy(STORE.tasks, bundle.tasks, (x) => x.id);
+  addBy(STORE.emailRules, bundle.emailRules, (x) => x.id);
+  addBy(STORE.emailSummaries, bundle.emailSummaries, (x) => x.messageId);
+  addBy(STORE.clientDocs, bundle.clientDocs, (x) => x.id);
+  addBy(STORE.clientAssets, bundle.clientAssets, (x) => x.id);
+  if (!Array.isArray(STORE.cliCommands)) STORE.cliCommands = [];
+  addBy(STORE.cliCommands, bundle.cliCommands, (x) => x.id);
+  if (!Array.isArray(STORE.tools)) STORE.tools = [];
+  addBy(STORE.tools, bundle.tools, (x) => x.id);
+  addBy(CUSTOM_COLS, bundle.customCols, (x) => x.key);
+  persistCustomCols();
+}
+
+function deleteClient(slug) {
+  if (!STORE || !slug) return;
+  const bundle = collectClientBundle(slug);
+  const counts = [];
+  if (bundle.tasks.length) counts.push(`${bundle.tasks.length} task${bundle.tasks.length === 1 ? '' : 's'}`);
+  if (bundle.emailSummaries.length) counts.push(`${bundle.emailSummaries.length} email${bundle.emailSummaries.length === 1 ? '' : 's'}`);
+  if (bundle.clientDocs.length) counts.push(`${bundle.clientDocs.length} doc${bundle.clientDocs.length === 1 ? '' : 's'}`);
+  if (bundle.clientAssets.length) counts.push(`${bundle.clientAssets.length} asset${bundle.clientAssets.length === 1 ? '' : 's'}`);
+  const summaryTxt = counts.length ? ` (including ${counts.join(', ')})` : '';
+
+  const exec = (bucket) => {
+    const prevActive = activeClient;
+    const prevCockpit = typeof cockpitClient !== 'undefined' ? cockpitClient : null;
+    const prevReport = typeof reportClient !== 'undefined' ? reportClient : 'all';
+    const prevWeekly = typeof weeklyClient !== 'undefined' ? weeklyClient : 'all';
+
+    removeClientDataSilent(slug);
+    const vId = moveToVault(bucket, {
+      itemType: 'client',
+      label: slug,
+      clientSlug: slug,
+      payload: bundle,
+    });
+    if (activeClient === slug) activeClient = 'all';
+    if (typeof cockpitClient !== 'undefined' && cockpitClient === slug) cockpitClient = null;
+    if (typeof reportClient !== 'undefined' && reportClient === slug) reportClient = 'all';
+    if (typeof weeklyClient !== 'undefined' && weeklyClient === slug) weeklyClient = 'all';
+    if (typeof cmsBulkState !== 'undefined' && cmsBulkState.clientSlug === slug) cmsBulkState.clientSlug = '';
+
+    logActivity('client', `${bucket === 'archive' ? 'Archived' : 'Trashed'} client "${slug}"${summaryTxt}`, slug);
+    persistLocal({ triggerAutoSync: true });
+    pushUndo(`${bucket === 'archive' ? 'Archive' : 'Trash'} client "${slug}"`, () => {
+      removeVaultEntrySilent(bucket, vId);
+      restoreClientBundleSilent(bundle);
+      activeClient = prevActive;
+      if (typeof cockpitClient !== 'undefined') cockpitClient = prevCockpit;
+      if (typeof reportClient !== 'undefined') reportClient = prevReport;
+      if (typeof weeklyClient !== 'undefined') weeklyClient = prevWeekly;
+      persistLocal({ triggerAutoSync: true });
+      renderAllUI();
+    });
+    renderAllUI();
+    toast(`${bucket === 'archive' ? 'Archived' : 'Moved to Trash:'} "${slug}"`, { undo: true });
+  };
+
+  openDeleteModal(
+    `Remove client "${slug}"?`,
+    `Archive keeps "${slug}"${summaryTxt} stored safely until you restore it. Holding to Trash moves the client and its linked items to Trash for 30 days.`,
+    () => exec('trash'),
+    {
+      eyebrow: 'REMOVE CLIENT WORKSPACE',
+      archiveLabel: 'Archive Client',
+      holdLabel: 'Hold to Trash Client',
+      onArchive: () => exec('archive'),
+    }
+  );
 }
 
 function renderChips() {
@@ -4340,7 +5152,9 @@ function renderOverview() {
     ['progress', `In Progress (${inProgressCount})`],
   ].map(([k, lbl]) => `<button class="ov-filter-btn ${overviewTaskFilter === k ? 'active' : ''}" type="button" onclick="setOverviewTaskFilter('${k}')">${esc(lbl)}</button>`).join('');
 
-  const taskRowsHtml = activeTasks.length ? activeTasks.slice(0, 10).map((t) => {
+  const ovTaskLimit = getListLimit('overview:tasks', 10);
+  const shownOvTasks = activeTasks.slice(0, ovTaskLimit);
+  const taskRowsHtml = activeTasks.length ? shownOvTasks.map((t) => {
     const diff = t.due ? daysDiffFromToday(t.due) : null;
     const dueCls = diff !== null && diff < 0 ? 'overdue' : diff !== null && diff <= 2 ? 'soon' : '';
     const dueText = !t.due
@@ -4375,13 +5189,15 @@ function renderOverview() {
         </select>
       </div>
     </div>`;
-  }).join('') : `<div style="color:var(--muted);font-size:13px;padding:10px 0">${overviewTaskFilter === 'all' ? 'No active tasks yet. Add your first task or convert a client email.' : 'No tasks match this filter.'}</div>`;
+  }).join('') + renderLoadMoreBar('overview:tasks', shownOvTasks.length, activeTasks.length, 'renderOverview', { compact: true }) : `<div style="color:var(--muted);font-size:13px;padding:10px 0">${overviewTaskFilter === 'all' ? 'No active tasks yet. Add your first task or convert a client email.' : 'No tasks match this filter.'}</div>`;
 
   const combinedToday = getCombinedUpcomingForDate(today);
   const todayConflicts = detectDaySlotConflicts(today);
+  const ovMeetLimit = getListLimit('overview:meetings', 10);
+  const shownOvMeets = combinedToday.slice(0, ovMeetLimit);
   const meetingsHtml = combinedToday.length ? `
     ${todayConflicts.length ? `<div class="slot-conflict-strip" title="Click to review overlapping meetings and tasks on the Calendar">⚠ ${todayConflicts.length} time-slot overlap${todayConflicts.length === 1 ? '' : 's'} today — <button type="button" onclick="setView('calendar')">Review Calendar</button></div>` : ''}
-    ${combinedToday.slice(0, 7).map((item) => {
+    ${shownOvMeets.map((item) => {
       if (item.kind === 'event') {
         const ev = item.raw;
         const mUrl = ev.meetLink || ev.hangoutLink || '';
@@ -4407,6 +5223,7 @@ function renderOverview() {
         <button class="dv-btn" type="button" onclick="event.stopPropagation();openDetail('${esc(t.id)}')">View</button>
       </div>`;
     }).join('')}
+    ${renderLoadMoreBar('overview:meetings', shownOvMeets.length, combinedToday.length, 'renderOverview', { compact: true })}
   ` : `<div style="color:var(--muted);font-size:12.5px;padding:6px 0">${window.HubServices?.getAccessToken() ? 'No meetings or tasks scheduled for today.' : 'Connect Google Calendar to view live meetings & Google Meets alongside your tasks.'}</div>`;
 
   const emailRowsHtml = recentEmails.length ? recentEmails.map((m) => {
@@ -4586,7 +5403,15 @@ function cardHtml(t) {
   const loggedMin = getTaskLoggedMinutes(t);
   const isTiming = STORE?.activeTimer?.taskId === t.id;
 
-  return `<div class="card${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}${t.aiTouched ? ' ai-touched' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onmousedown="cardMouseDown(event,'${esc(t.id)}')" onkeydown="cardKey(event,'${esc(t.id)}')">
+  const isUrgent = pri === 'urgent';
+  const isBlocked = Boolean(blk) || t.status === 'blocked';
+  const isHigh = pri === 'high';
+  const alertCls = (isUrgent || isBlocked) ? ' bs-alert-danger' : (isHigh ? ' bs-alert-warning' : '');
+  const alertFlag = isBlocked
+    ? '<span class="bs-alert-flag">Blocked</span>'
+    : (isUrgent ? '<span class="bs-alert-flag">Urgent</span>' : '');
+
+  return `<div class="card${alertCls}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}${t.aiTouched ? ' ai-touched' : ''}" id="card-${esc(t.id)}" tabindex="0" role="listitem" onmousedown="cardMouseDown(event,'${esc(t.id)}')" onkeydown="cardKey(event,'${esc(t.id)}')">
     <button class="card-del" onclick="event.stopPropagation();deleteTask('${esc(t.id)}')" title="Delete task" aria-label="Delete task">×</button>
     <div class="card-crumb" onclick="event.stopPropagation()">
       <label class="card-check-wrap" title="Select task for bulk action"><input type="checkbox" class="card-check" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect('${esc(t.id)}', event)"></label>
@@ -4601,9 +5426,9 @@ function cardHtml(t) {
       ${note ? `<div class="card-desc">${linkifySafeHtml(note)}</div>` : ''}
     </div>
     <div class="card-meta-line">
+      ${alertFlag}
       <span class="pri-text-${esc(pri)}">${esc(pri)}</span>
       ${t.due ? `<span>·</span><span class="mono">${esc(shortDate(t.due))}</span>` : ''}
-      ${blk ? `<span>·</span><span class="pri-text-high">Blocked</span>` : ''}
       ${t.sourceEmailId ? `<span>·</span><span>From email</span>` : ''}
     </div>
     <div class="card-badges-extra">
@@ -4620,6 +5445,89 @@ function cardHtml(t) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- Shared 10-Item On-Demand Pagination & Accordions
+
+const PAGE_LIMIT_DEFAULT = 10;
+const DOM_LIMIT_MAP = new Map();
+const DOM_ACCORDION_STATE = new Map();
+
+function getListLimit(key, defaultMax = PAGE_LIMIT_DEFAULT) {
+  const v = DOM_LIMIT_MAP.get(key);
+  return (typeof v === 'number' && v >= defaultMax) ? v : defaultMax;
+}
+
+function hubAccordionIsOpen(key, defaultOpen = false) {
+  if (DOM_ACCORDION_STATE.has(key)) return Boolean(DOM_ACCORDION_STATE.get(key));
+  return Boolean(defaultOpen);
+}
+
+function syncHubAccordion(el, key) {
+  if (!el || !key) return;
+  DOM_ACCORDION_STATE.set(key, Boolean(el.open));
+}
+
+function invokeDomRerender(fnName) {
+  switch (fnName) {
+    case 'renderOverview': renderOverview(); break;
+    case 'renderBoardClientEmails': renderBoardClientEmails(); break;
+    case 'renderBoard': renderBoard(); break;
+    case 'renderList': renderList(); break;
+    case 'renderTable': renderTable(); break;
+    case 'renderActivity': renderActivity(); break;
+    case 'renderUpdates': renderUpdates(); break;
+    case 'renderSupport': renderSupport(); break;
+    case 'renderVault': renderVault(); break;
+    case 'renderDocsListOnly': renderDocsListOnly(); break;
+    case 'renderToolsGridOnly': renderToolsGridOnly(); break;
+    case 'renderAiAuditView': renderAiAuditView(); break;
+    case 'renderCmsBulkView': renderCmsBulkView(); break;
+    default: break;
+  }
+}
+
+function domLoadMore(key, step, fnName) {
+  const inc = Math.max(1, Number(step) || PAGE_LIMIT_DEFAULT);
+  DOM_LIMIT_MAP.set(key, getListLimit(key, PAGE_LIMIT_DEFAULT) + inc);
+  invokeDomRerender(fnName);
+}
+
+function domShowAll(key, total, fnName) {
+  DOM_LIMIT_MAP.set(key, Math.max(PAGE_LIMIT_DEFAULT, Number(total) || PAGE_LIMIT_DEFAULT));
+  invokeDomRerender(fnName);
+}
+
+function domShowLess(key, fnName) {
+  DOM_LIMIT_MAP.set(key, PAGE_LIMIT_DEFAULT);
+  invokeDomRerender(fnName);
+}
+
+function renderLoadMoreBar(key, shown, total, fnName, opts = {}) {
+  const nTotal = Number(total) || 0;
+  const nShown = Math.min(Number(shown) || 0, nTotal);
+  const baseMax = Number(opts.defaultMax) || PAGE_LIMIT_DEFAULT;
+  if (nTotal <= baseMax) return '';
+  const safeKey = esc(String(key || ''));
+  const safeFn = esc(String(fnName || ''));
+  const remaining = Math.max(0, nTotal - nShown);
+  const step = Math.min(baseMax, remaining);
+  const cls = `load-more-bar${opts.compact ? ' is-compact' : ''}${opts.extraClass ? ` ${esc(opts.extraClass)}` : ''}`;
+  if (remaining > 0) {
+    return `<div class="${cls}" role="region" aria-label="Pagination controls">
+      <span class="load-more-meta">Showing ${nShown} of ${nTotal}</span>
+      <div class="load-more-actions">
+        <button type="button" class="load-more-btn" onclick="event.stopPropagation();domLoadMore('${safeKey}',${baseMax},'${safeFn}')">Show ${step} more</button>
+        ${remaining > step ? `<button type="button" class="load-more-link" onclick="event.stopPropagation();domShowAll('${safeKey}',${nTotal},'${safeFn}')">Show all (${nTotal})</button>` : ''}
+      </div>
+    </div>`;
+  }
+  return `<div class="${cls}" role="region" aria-label="Pagination controls">
+    <span class="load-more-meta">Showing all ${nTotal}</span>
+    <div class="load-more-actions">
+      <button type="button" class="load-more-link" onclick="event.stopPropagation();domShowLess('${safeKey}','${safeFn}')">Show first ${baseMax}</button>
+    </div>
+  </div>`;
+}
+
 function renderBoardClientEmails() {
   const host = document.getElementById('boardClientEmails');
   if (!host || !STORE) return;
@@ -4631,19 +5539,23 @@ function renderBoardClientEmails() {
     .filter((m) => m.clientSlug === activeClient)
     .sort((a, b) => (b.unread ? 1 : 0) - (a.unread ? 1 : 0) || Date.parse(b.date || '') - Date.parse(a.date || ''));
   const unreadN = clientEmails.filter((m) => m.unread).length;
-  const shown = clientEmails.slice(0, 6);
+  const limitKey = `boardClientEmails:${activeClient}`;
+  const shown = clientEmails.slice(0, getListLimit(limitKey, PAGE_LIMIT_DEFAULT));
+  const accKey = `acc:boardClientEmails:${activeClient}`;
+  const isOpen = hubAccordionIsOpen(accKey, unreadN > 0 || clientEmails.length <= 4);
 
-  host.innerHTML = `<section class="client-board-emails">
-    <div class="cbe-head">
+  host.innerHTML = `<details class="client-board-emails hub-accordion-panel" ${isOpen ? 'open' : ''} ontoggle="syncHubAccordion(this,'${esc(accKey)}')">
+    <summary class="cbe-head hub-accordion-sum">
       <div>
         <span class="cbe-title">Client Emails — ${esc(activeClient)}</span>
         <span class="cbe-sub">${unreadN} unread · ${clientEmails.length} tracked</span>
       </div>
-      <div style="display:flex;gap:6px">
-        <button class="dv-btn" type="button" onclick="openClientEmails('${esc(activeClient)}')">Open Inbox</button>
-        <button class="dv-btn" type="button" onclick="setView('settings')">Email Rules</button>
+      <div style="display:flex;gap:6px;align-items:center" onclick="event.stopPropagation()">
+        <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();openClientEmails('${esc(activeClient)}')">Open Inbox</button>
+        <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();setView('settings')">Email Rules</button>
+        <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span>
       </div>
-    </div>
+    </summary>
     ${shown.length
       ? `<div class="cbe-rows">${shown.map((m) => `<div class="cbe-row ${m.unread ? 'unread' : ''}">
           <div class="cbe-main">
@@ -4658,7 +5570,7 @@ function renderBoardClientEmails() {
             <a class="dv-btn" href="${esc(safeHref(m.gmailUrl))}" target="_blank" rel="noopener noreferrer">Gmail</a>
             <button class="dv-btn danger" type="button" onclick="removeEmailFromDashboard('${esc(m.messageId)}')" title="Hold to remove email from dashboard (Gmail stays untouched)">Remove</button>
           </div>
-        </div>`).join('')}</div>`
+        </div>`).join('')}</div>${renderLoadMoreBar(limitKey, shown.length, clientEmails.length, 'renderBoardClientEmails', { compact: true })}`
       : `<div class="cbe-empty">
           <span>No emails mapped to <b>${esc(activeClient)}</b> yet. Add an exact email or <code>@domain</code> rule in Settings to route emails straight to this board.</span>
           <button class="dv-btn" type="button" onclick="openRuleModalForEmail('');document.getElementById('rlClient').value='${esc(activeClient)}'">Add Email Rule</button>
@@ -4678,7 +5590,7 @@ function renderBoardClientEmails() {
         </div>
       </div>`;
     })()}
-  </section>`;
+  </details>`;
 }
 
 let colPlaceholderEl = null;
@@ -4839,16 +5751,239 @@ function onColDragEnd() {
   });
 }
 
+const MND_COLLAPSED_GROUPS_KEY = 'hubMondayCollapsedGroupsV1';
+const MND_COLLAPSED_TASKS_KEY = 'hubMondayCollapsedTasksV1';
+let mndCollapsedGroups = null;
+let mndCollapsedTasks = null;
+const mndExpandedEmptyTasks = new Set();
+
+function ensureMondayBoardState() {
+  if (!mndCollapsedGroups) {
+    try { mndCollapsedGroups = new Set(JSON.parse(localStorage.getItem(MND_COLLAPSED_GROUPS_KEY) || '[]')); }
+    catch { mndCollapsedGroups = new Set(); }
+  }
+  if (!mndCollapsedTasks) {
+    try { mndCollapsedTasks = new Set(JSON.parse(localStorage.getItem(MND_COLLAPSED_TASKS_KEY) || '[]')); }
+    catch { mndCollapsedTasks = new Set(); }
+  }
+}
+
+function mondayToggleGroup(colKey) {
+  ensureMondayBoardState();
+  if (mndCollapsedGroups.has(colKey)) mndCollapsedGroups.delete(colKey);
+  else mndCollapsedGroups.add(colKey);
+  try { localStorage.setItem(MND_COLLAPSED_GROUPS_KEY, JSON.stringify([...mndCollapsedGroups])); } catch {}
+  renderBoard();
+}
+
+function mondayToggleTaskSubs(taskId, hasSubs) {
+  ensureMondayBoardState();
+  if (hasSubs) {
+    if (mndCollapsedTasks.has(taskId)) mndCollapsedTasks.delete(taskId);
+    else mndCollapsedTasks.add(taskId);
+    try { localStorage.setItem(MND_COLLAPSED_TASKS_KEY, JSON.stringify([...mndCollapsedTasks])); } catch {}
+  } else {
+    if (mndExpandedEmptyTasks.has(taskId)) mndExpandedEmptyTasks.delete(taskId);
+    else mndExpandedEmptyTasks.add(taskId);
+  }
+  renderBoard();
+}
+
+function mondayFlattenSubtasks(rawSubs) {
+  const subs = (Array.isArray(rawSubs) ? rawSubs : []).map(normalizeSubtask);
+  const byParent = new Map();
+  subs.forEach((s) => {
+    const k = s.parentId && subs.some((p) => p.id === s.parentId) ? s.parentId : '__root__';
+    if (!byParent.has(k)) byParent.set(k, []);
+    byParent.get(k).push(s);
+  });
+  const out = [];
+  const walk = (parentKey, depth) => {
+    (byParent.get(parentKey) || []).forEach((s) => {
+      out.push({ sub: s, depth });
+      if (depth < 5) walk(s.id, depth + 1);
+    });
+  };
+  walk('__root__', 0);
+  return out;
+}
+
+function mondayAddSubitemKey(e, taskId, inputEl) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const val = String(inputEl?.value || '').trim();
+  if (!val) return;
+  const added = addSubtask(null, val, taskId);
+  if (added) {
+    ensureMondayBoardState();
+    mndCollapsedTasks.delete(taskId);
+    mndExpandedEmptyTasks.delete(taskId);
+    try { localStorage.setItem(MND_COLLAPSED_TASKS_KEY, JSON.stringify([...mndCollapsedTasks])); } catch {}
+    renderBoard();
+    setTimeout(() => document.getElementById(`mndSubAdd_${taskId}`)?.focus(), 40);
+  }
+}
+
+function renderMondayBoard(board, tasks, allCols, hiddenCount) {
+  ensureMondayBoardState();
+  board.classList.add('is-monday-horizontal');
+  const groupsHtml = allCols.map((c) => {
+    const items = tasks.filter((t) => c.statuses.includes(t.status));
+    const isCustom = !!c.custom;
+    const gColor = colColor(c);
+    const isCollapsed = mndCollapsedGroups.has(c.key);
+    const scope = (activeClient === 'all' && isCustom && c.client && c.client !== 'all') ? ` <span class="col-scope">(${esc(c.client)})</span>` : '';
+
+    const mndGroupKey = `mnd:${c.key}`;
+    const shownItems = items.slice(0, getListLimit(mndGroupKey, PAGE_LIMIT_DEFAULT));
+    const rowsHtml = items.length ? shownItems.map((t) => {
+      const pri = (t.priority || 'normal').toLowerCase();
+      const isSelected = selectedTaskIds.has(t.id);
+      const isFocused = focusedTaskId === t.id;
+      const isUrgent = pri === 'urgent';
+      const isBlocked = Boolean((t.blocker || '').trim()) || t.status === 'blocked';
+      const isHigh = pri === 'high';
+      const alertCls = (isUrgent || isBlocked) ? ' bs-alert-danger' : (isHigh ? ' bs-alert-warning' : '');
+      const alertFlag = isBlocked
+        ? '<span class="bs-alert-flag">Blocked</span>'
+        : (isUrgent ? '<span class="bs-alert-flag">Urgent</span>' : '');
+
+      const flatSubs = mondayFlattenSubtasks(t.subtasks);
+      const hasSubs = flatSubs.length > 0;
+      const doneSubs = flatSubs.filter((x) => x.sub.done || x.sub.status === 'done').length;
+      const pct = hasSubs ? Math.round((doneSubs / flatSubs.length) * 100) : 0;
+      const isExpanded = hasSubs ? !mndCollapsedTasks.has(t.id) : mndExpandedEmptyTasks.has(t.id);
+      const tStatusCol = statusColor(t.status);
+      const subLimitKey = `mndSub:${t.id}`;
+      const shownSubs = flatSubs.slice(0, getListLimit(subLimitKey, PAGE_LIMIT_DEFAULT));
+
+      const subBlockHtml = isExpanded ? `<div class="mnd-sub-wrap" style="--mnd-group-col:${esc(gColor)}">
+        <div class="mnd-sub-box">
+          <div class="mnd-sub-head">
+            <div></div>
+            <div>Subitem</div>
+            <div>Status</div>
+            <div>Priority</div>
+            <div>Due</div>
+            <div></div>
+          </div>
+          ${shownSubs.map(({ sub, depth }) => {
+            const sPri = (sub.priority || 'normal').toLowerCase();
+            const sDone = Boolean(sub.done || sub.status === 'done');
+            const sCol = statusColor(sub.status || (sDone ? 'done' : 'queue'));
+            const padL = 10 + depth * 18;
+            return `<div class="mnd-sub-row ${sDone ? 'is-done' : ''}">
+              <div class="mnd-cell mnd-cell-center" style="padding:2px">
+                <input type="checkbox" class="card-check" ${sDone ? 'checked' : ''} onchange="toggleSubtask('${esc(sub.id)}','${esc(t.id)}')" aria-label="Toggle subitem ${esc(sub.text)}">
+              </div>
+              <div class="mnd-sub-title-cell" style="padding-left:${padL}px" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Click to edit subitem or view tree">
+                ${depth > 0 ? '<span style="color:var(--muted);flex-shrink:0">↳</span>' : ''}
+                <span class="mnd-sub-title-text">${esc(sub.text)}</span>
+              </div>
+              <div class="mnd-cell mnd-status-cell">
+                <select class="mnd-status-sel" style="background:${esc(sCol)}" onchange="setSubtaskStatus('${esc(sub.id)}',this.value,'${esc(t.id)}')" aria-label="Status for subitem ${esc(sub.text)}">${buildStatusOptionsHtml(sub.status || (sDone ? 'done' : 'queue'))}</select>
+              </div>
+              <div class="mnd-cell mnd-pri-cell">
+                <div class="mnd-pri-pill pri-${esc(sPri)}">${esc(sPri)}</div>
+              </div>
+              <div class="mnd-cell mnd-cell-center mono" style="font-size:11.5px">${sub.due ? esc(shortDate(sub.due)) : '—'}</div>
+              <div class="mnd-cell">
+                <button type="button" class="mnd-del-btn" onclick="event.stopPropagation();deleteSubtask('${esc(sub.id)}','${esc(t.id)}')" title="Delete subitem" aria-label="Delete subitem ${esc(sub.text)}">×</button>
+              </div>
+            </div>`;
+          }).join('')}
+          ${renderLoadMoreBar(subLimitKey, shownSubs.length, flatSubs.length, 'renderBoard', { compact: true })}
+          <div class="mnd-sub-add-row">
+            <input type="text" class="mnd-sub-add-input" id="mndSubAdd_${esc(t.id)}" placeholder="+ Add subitem and press Enter…" onkeydown="mondayAddSubitemKey(event,'${esc(t.id)}',this)" aria-label="Add subitem to ${esc(t.title)}">
+          </div>
+        </div>
+      </div>` : '';
+
+      return `<div class="mnd-row${alertCls}${isSelected ? ' selected' : ''}${isFocused ? ' kb-focused' : ''}" id="card-${esc(t.id)}" style="--mnd-group-col:${esc(gColor)}" tabindex="0" role="listitem" onkeydown="cardKey(event,'${esc(t.id)}')">
+        <div class="mnd-cell mnd-cell-check" onclick="event.stopPropagation()">
+          <input type="checkbox" class="card-check" ${isSelected ? 'checked' : ''} onchange="toggleTaskSelect('${esc(t.id)}', event)" aria-label="Select task ${esc(t.id)}">
+        </div>
+        <div class="mnd-cell mnd-cell-title" onclick="if(event.target.closest('button'))return;focusedTaskId='${esc(t.id)}';cardClick('${esc(t.id)}')">
+          <button type="button" class="mnd-expand-btn ${hasSubs ? 'has-subs' : ''}" onclick="event.stopPropagation();mondayToggleTaskSubs('${esc(t.id)}',${hasSubs})" title="${isExpanded ? 'Hide subitems' : (hasSubs ? 'Show subitems' : 'Add subitem')}" aria-label="${isExpanded ? 'Collapse' : 'Expand'} subitems for ${esc(t.title)}" aria-expanded="${isExpanded}">${isExpanded ? '▾' : '▸'}</button>
+          <div class="mnd-title-wrap">
+            <span class="mnd-title-text">${esc(t.title)}</span>
+            ${alertFlag}
+            <span class="mnd-sub-badge" title="${hasSubs ? `${doneSubs}/${flatSubs.length} subitems done` : 'No subitems yet'}">${hasSubs ? `${doneSubs}/${flatSubs.length}` : '+ sub'}</span>
+          </div>
+        </div>
+        <div class="mnd-cell mnd-status-cell" onclick="event.stopPropagation()">
+          <select class="mnd-status-sel" style="background:${esc(tStatusCol)}" onchange="moveTask('${esc(t.id)}',this.value)" aria-label="Change status for ${esc(t.title)}">${buildStatusOptionsHtml(t.status)}</select>
+        </div>
+        <div class="mnd-cell mnd-cell-center"><span class="mnd-client-tag">${esc(t.client)}</span></div>
+        <div class="mnd-cell mnd-pri-cell"><div class="mnd-pri-pill pri-${esc(pri)}">${esc(pri)}</div></div>
+        <div class="mnd-cell mnd-cell-center mono" style="font-size:12px">${t.due ? esc(shortDate(t.due)) : '—'}</div>
+        <div class="mnd-cell mnd-cell-center" onclick="event.stopPropagation()">
+          <div class="mnd-sub-prog">
+            <div class="mnd-sub-bar" title="${pct}% subitems complete"><span style="width:${pct}%"></span></div>
+            <span class="mnd-sub-num">${hasSubs ? `${doneSubs}/${flatSubs.length}` : '0'}</span>
+          </div>
+        </div>
+        <div class="mnd-cell">
+          <button type="button" class="mnd-del-btn" onclick="event.stopPropagation();deleteTask('${esc(t.id)}')" title="Delete task" aria-label="Delete task ${esc(t.title)}">×</button>
+        </div>
+      </div>${subBlockHtml}`;
+    }).join('') : `<div class="mnd-empty-group" style="--mnd-group-col:${esc(gColor)}">No items in ${esc(c.label)}</div>`;
+
+    return `<section class="mnd-group" id="col-${esc(c.key)}" style="--mnd-group-col:${esc(gColor)}" ondragover="onColDragOver(event,'${esc(c.key)}')" ondragleave="onColDragLeave(event,'${esc(c.key)}')" ondrop="onColDrop(event,'${esc(c.key)}')">
+      <div class="mnd-group-head" draggable="true" ondragstart="onColDragStart(event,'${esc(c.key)}')" ondragend="onColDragEnd()">
+        <button type="button" class="mnd-group-toggle" style="color:${esc(gColor)}" onclick="event.stopPropagation();mondayToggleGroup('${esc(c.key)}')" aria-label="${isCollapsed ? 'Expand' : 'Collapse'} ${esc(c.label)} group">${isCollapsed ? '▸' : '▾'}</button>
+        <span class="mnd-group-title" style="color:${esc(gColor)}" ondblclick="inlineRename('${esc(c.key)}')">${esc(c.label)}${scope}</span>
+        <span class="mnd-group-count">${items.length} item${items.length === 1 ? '' : 's'}</span>
+        <span class="mnd-group-actions">
+          ${!isCustom ? `<label class="mnd-group-act-btn mnd-color-lbl" draggable="false" onmousedown="event.stopPropagation()" title="Change group color"><span style="width:10px;height:10px;border-radius:50%;background:${esc(gColor)}"></span><input type="color" value="${colColorHex(c)}" onchange="setColColor('${c.key}',this.value)"></label>` : ''}
+          ${!isCustom ? `<button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();inlineRename('${c.key}')" title="Rename group" aria-label="Rename ${esc(c.label)}">✎</button>` : ''}
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="removeBoardColumn('${esc(c.key)}',event)" title="${isCustom ? 'Delete group' : 'Hide group'}" aria-label="Remove ${esc(c.label)}">×</button>
+          <button type="button" class="mnd-group-act-btn" draggable="false" onclick="event.stopPropagation();quickAdd('${esc(c.statuses[0])}')" title="Add item to ${esc(c.label)}" aria-label="Add item to ${esc(c.label)}">+</button>
+        </span>
+      </div>
+      ${isCollapsed ? '' : `<div class="mnd-table">
+        <div class="mnd-col-head">
+          <div></div>
+          <div>Item</div>
+          <div>Status</div>
+          <div>Client</div>
+          <div>Priority</div>
+          <div>Due</div>
+          <div>Subitems</div>
+          <div></div>
+        </div>
+        ${rowsHtml}
+        ${renderLoadMoreBar(mndGroupKey, shownItems.length, items.length, 'renderBoard', { compact: true, extraClass: 'mnd-load-more' })}
+        <div class="mnd-add-item-row" style="--mnd-group-col:${esc(gColor)}">
+          <button type="button" class="mnd-add-item-btn" onclick="quickAdd('${esc(c.statuses[0])}')">+ Add item to ${esc(c.label)}</button>
+        </div>
+      </div>`}
+    </section>`;
+  }).join('');
+
+  const restoreTile = hiddenCount > 0 ? `<button type="button" class="restore-cols-card" onclick="restoreAllColumns()">+ Restore ${hiddenCount} hidden group${hiddenCount > 1 ? 's' : ''}</button>` : '';
+  board.innerHTML = groupsHtml + restoreTile;
+  renderClientQuickRail();
+  applyTopAreaCollapseUI();
+}
+
 function renderBoard() {
   renderBoardClientEmails();
   const tasks = filteredTasks();
   const board = document.getElementById('board');
   const allCols = allVisibleCols();
   const hiddenCount = allColsOrdered().filter((c) => HIDDEN_COLS.has(c.key)).length;
+  if (typeof STYLE !== 'undefined' && STYLE.theme === 'monday') {
+    renderMondayBoard(board, tasks, allCols, hiddenCount);
+    return;
+  }
+  board.classList.remove('is-monday-horizontal');
   const colsHtml = allCols.map((c) => {
     const items = tasks.filter((t) => c.statuses.includes(t.status));
     const isCustom = !!c.custom;
     const scope = (activeClient === 'all' && isCustom && c.client && c.client !== 'all') ? `<span class="col-scope">(${esc(c.client)})</span>` : '';
+    const colKeyLimit = `board:${c.key}`;
+    const shownCards = items.slice(0, getListLimit(colKeyLimit, PAGE_LIMIT_DEFAULT));
     return `<div class="column" id="col-${esc(c.key)}" ondragover="onColDragOver(event,'${esc(c.key)}')" ondragleave="onColDragLeave(event,'${esc(c.key)}')" ondrop="onColDrop(event,'${esc(c.key)}')">
       <div class="col-head" style="background:${colColor(c)}" draggable="true" ondragstart="onColDragStart(event,'${esc(c.key)}')" ondragend="onColDragEnd()">
         <span class="col-drag-grip" title="Drag to reorder column">⋮⋮</span>
@@ -4859,7 +5994,7 @@ function renderBoard() {
         <span class="col-count">${items.length}</span>
         <button type="button" class="col-add" draggable="false" onmousedown="event.stopPropagation()" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();quickAdd('${esc(c.statuses[0])}')" title="Add task to ${esc(c.label)}" aria-label="Add task to ${esc(c.label)}">+</button>
       </div>
-      <div class="col-body" id="col-body-${esc(c.key)}" data-col="${esc(c.key)}" role="list">${items.length ? items.map(cardHtml).join('') : '<div class="empty-col">No tasks</div>'}</div>
+      <div class="col-body" id="col-body-${esc(c.key)}" data-col="${esc(c.key)}" role="list">${items.length ? shownCards.map(cardHtml).join('') + renderLoadMoreBar(colKeyLimit, shownCards.length, items.length, 'renderBoard', { compact: true }) : '<div class="empty-col">No tasks</div>'}</div>
       <div class="col-footer-add"><button type="button" class="add-card" onclick="quickAdd('${esc(c.statuses[0])}')">+ Add card</button></div>
     </div>`;
   }).join('');
@@ -4877,7 +6012,8 @@ function renderList() {
     return;
   }
   const allChecked = tasks.length > 0 && tasks.every((t) => selectedTaskIds.has(t.id));
-  wrap.innerHTML = `<table><thead><tr><th style="width:26px" aria-label="Reorder"></th><th style="width:36px"><input type="checkbox" class="card-check" ${allChecked ? 'checked' : ''} onchange="toggleSelectAllVisible(this.checked)" aria-label="Select all visible tasks"></th><th>ID</th><th>Client</th><th>Title</th><th>Priority</th><th>Status</th><th>Due</th><th>Progress / Time</th><th>Notes</th></tr></thead><tbody>${tasks.map((t) => {
+  const shownTasks = tasks.slice(0, getListLimit('list', PAGE_LIMIT_DEFAULT));
+  wrap.innerHTML = `<table><thead><tr><th style="width:26px" aria-label="Reorder"></th><th style="width:36px"><input type="checkbox" class="card-check" ${allChecked ? 'checked' : ''} onchange="toggleSelectAllVisible(this.checked)" aria-label="Select all visible tasks"></th><th>ID</th><th>Client</th><th>Title</th><th>Priority</th><th>Status</th><th>Due</th><th>Progress / Time</th><th>Notes</th></tr></thead><tbody>${shownTasks.map((t) => {
     const pri = (t.priority || 'normal').toLowerCase();
     const sel = selectedTaskIds.has(t.id);
     const foc = focusedTaskId === t.id;
@@ -4896,7 +6032,7 @@ function renderList() {
       <td class="mono" style="white-space:nowrap" onclick="event.stopPropagation()"><button type="button" class="cb-chip cb-sub${sub.total > 0 && sub.done === sub.total ? ' done' : ''}" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open Waterfall Subtask Tree (W)">${sub.total > 0 ? `⑃ ${sub.done}/${sub.total}` : '⑃ Tree'}</button> ${isTiming ? `<span class="cb-chip cb-time live" data-live-task="${esc(t.id)}">● ${formatElapsedMs(Date.now() - Date.parse(STORE.activeTimer.startedAt))}</span>` : (mins > 0 ? `<span class="cb-chip cb-time">${esc(formatMinutes(mins))}</span>` : '')}</td>
       <td style="color:var(--muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.notes ? linkifySafeHtml(String(t.notes).slice(0, 120)) : '—'}</td>
     </tr>`;
-  }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table>${renderLoadMoreBar('list', shownTasks.length, tasks.length, 'renderList')}`;
 }
 
 function calMonthKey() {
@@ -5446,9 +6582,10 @@ function renderTable() {
   const cols = [['id', 'ID'], ['client', 'Client'], ['title', 'Title'], ['status', 'Status'], ['priority', 'Priority'], ['due', 'Due'], ['created', 'Created'], ['notes', 'Notes']];
   if (!tasks.length) { wrap.innerHTML = '<div class="dv-empty">No tasks match the current filter.</div>'; return; }
   const allChecked = tasks.length > 0 && tasks.every((t) => selectedTaskIds.has(t.id));
+  const shownTasks = tasks.slice(0, getListLimit('table', PAGE_LIMIT_DEFAULT));
   wrap.innerHTML = `<div class="dv-head"><div class="dv-title">Table</div><span class="dv-sub num">${tasks.length} tasks${key === 'manual' ? ' · manual order' : ''}</span></div>
   <table><thead><tr><th style="width:26px" aria-label="Reorder"></th><th style="width:36px"><input type="checkbox" class="card-check" ${allChecked ? 'checked' : ''} onchange="toggleSelectAllVisible(this.checked)" aria-label="Select all visible tasks"></th>${cols.map(([k, lbl]) => `<th class="sortable ${key === k ? 'sorted' : ''}" onclick="tableSortBy('${k}')">${lbl}<span class="arrow">${key === k ? (dir === 'asc' ? '▲' : '▼') : '↕'}</span></th>`).join('')}<th>Time / Subtasks</th></tr></thead>
-  <tbody>${tasks.map((t) => {
+  <tbody>${shownTasks.map((t) => {
     const pri = (t.priority || 'normal').toLowerCase();
     const sel = selectedTaskIds.has(t.id);
     const foc = focusedTaskId === t.id;
@@ -5468,7 +6605,7 @@ function renderTable() {
       <td style="color:var(--muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.notes ? linkifySafeHtml(String(t.notes).slice(0, 120)) : '—'}</td>
       <td class="mono" style="white-space:nowrap" onclick="event.stopPropagation()"><button type="button" class="cb-chip cb-sub${sub.total > 0 && sub.done === sub.total ? ' done' : ''}" onclick="focusedTaskId='${esc(t.id)}';openSubtaskTreeModal('${esc(t.id)}')" title="Open Waterfall Subtask Tree (W)">${sub.total > 0 ? `⑃ ${sub.done}/${sub.total}` : '⑃ Tree'}</button> ${isTiming ? `<span class="cb-chip cb-time live" data-live-task="${esc(t.id)}">● ${formatElapsedMs(Date.now() - Date.parse(STORE.activeTimer.startedAt))}</span>` : (mins > 0 ? `<span class="cb-chip cb-time">${esc(formatMinutes(mins))}</span>` : '')}</td>
     </tr>`;
-  }).join('')}</tbody></table>`;
+  }).join('')}</tbody></table>${renderLoadMoreBar('table', shownTasks.length, tasks.length, 'renderTable')}`;
 }
 
 // ---------------------------------------------------------------- Email Activity View
@@ -5552,18 +6689,25 @@ function renderActivity() {
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(m);
     });
-    bodyHtml = Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([slug, list]) => {
+    const sortedGroups = Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    bodyHtml = sortedGroups.map(([slug, list], idx) => {
       const unreadN = list.filter((x) => x.unread).length;
-      return `<section class="client-group">
-        <div class="client-group-head">
+      const eKey = `emails:client:${slug}`;
+      const shownList = list.slice(0, getListLimit(eKey, PAGE_LIMIT_DEFAULT));
+      const accKey = `acc:emailGroup:${slug}`;
+      const isOpen = hubAccordionIsOpen(accKey, idx === 0 || unreadN > 0);
+      return `<details class="client-group hub-accordion-panel" ${isOpen ? 'open' : ''} ontoggle="syncHubAccordion(this,'${esc(accKey)}')">
+        <summary class="client-group-head hub-accordion-sum">
           <h3>${esc(slug === 'unassigned' ? 'Unassigned Senders' : slug)}</h3>
-          <span>${unreadN} unread · ${list.length} total</span>
-        </div>
-        <div class="email-list">${list.map(renderEmailRowHtml).join('')}</div>
-      </section>`;
+          <span class="hub-acc-meta">${unreadN} unread · ${list.length} total <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span></span>
+        </summary>
+        <div class="email-list">${shownList.map(renderEmailRowHtml).join('')}</div>
+        ${renderLoadMoreBar(eKey, shownList.length, list.length, 'renderActivity', { compact: true })}
+      </details>`;
     }).join('');
   } else {
-    bodyHtml = `<div class="email-list">${items.map(renderEmailRowHtml).join('')}</div>`;
+    const shownItems = items.slice(0, getListLimit('emails:timeline', PAGE_LIMIT_DEFAULT));
+    bodyHtml = `<div class="email-list">${shownItems.map(renderEmailRowHtml).join('')}</div>${renderLoadMoreBar('emails:timeline', shownItems.length, items.length, 'renderActivity')}`;
   }
 
   const dismissedCount = (STORE.settings.dismissedEmailIds || []).length;
@@ -5958,7 +7102,8 @@ function renderUpdates() {
   const trackerMd = buildTrackerMarkdown();
   const latestLog = STORE.dailyLogs[0] || null;
   const allFeed = STORE.activityFeed || [];
-  const filteredFeed = (activityActorFilter === 'all' ? allFeed : allFeed.filter((f) => (f.actor === 'assistant' ? 'assistant' : 'human') === activityActorFilter)).slice(0, 40);
+  const filteredFeedAll = activityActorFilter === 'all' ? allFeed : allFeed.filter((f) => (f.actor === 'assistant' ? 'assistant' : 'human') === activityActorFilter);
+  const filteredFeed = filteredFeedAll.slice(0, getListLimit('updates:feed', PAGE_LIMIT_DEFAULT));
   const aiReports = Array.isArray(STORE.aiStatusReports) ? STORE.aiStatusReports : [];
   const sheetUrl = STORE.settings.spreadsheetUrl;
   const rep = buildClientStatusReport();
@@ -6068,15 +7213,18 @@ function renderUpdates() {
     <div class="panel-box">
       <h3>Client Time &amp; Delivery Summary</h3>
       <p class="panel-sub">Total logged hours and task counts per client for the selected window.</p>
-      ${rep.clientTimeRows.length ? `<table class="time-client-table">
-        <thead><tr><th>Client</th><th>Open</th><th>Done</th><th>Time Logged</th></tr></thead>
-        <tbody>${rep.clientTimeRows.map((r) => `<tr onclick="setReportClient('${esc(r.client)}')">
-          <td><b>${esc(r.client)}</b></td>
-          <td class="mono">${r.open}</td>
-          <td class="mono">${r.done}</td>
-          <td class="mono"><b>${esc(formatMinutes(r.mins))}</b></td>
-        </tr>`).join('')}</tbody>
-      </table>` : '<div class="ov-meta-text">Add clients and log time on tasks to see totals here.</div>'}
+      ${rep.clientTimeRows.length ? (() => {
+        const shownTimeRows = rep.clientTimeRows.slice(0, getListLimit('updates:clients', PAGE_LIMIT_DEFAULT));
+        return `<table class="time-client-table">
+          <thead><tr><th>Client</th><th>Open</th><th>Done</th><th>Time Logged</th></tr></thead>
+          <tbody>${shownTimeRows.map((r) => `<tr onclick="setReportClient('${esc(r.client)}')">
+            <td><b>${esc(r.client)}</b></td>
+            <td class="mono">${r.open}</td>
+            <td class="mono">${r.done}</td>
+            <td class="mono"><b>${esc(formatMinutes(r.mins))}</b></td>
+          </tr>`).join('')}</tbody>
+        </table>${renderLoadMoreBar('updates:clients', shownTimeRows.length, rep.clientTimeRows.length, 'renderUpdates', { compact: true })}`;
+      })() : '<div class="ov-meta-text">Add clients and log time on tasks to see totals here.</div>'}
     </div>
 
     <div class="panel-box">
@@ -6123,32 +7271,39 @@ function renderUpdates() {
         ? filteredFeed.map((f) => renderActivityFeedItemHtml(f)).join('')
         : '<div style="color:var(--muted);font-size:13px;padding:8px 0">No matching activity recorded yet.</div>'}
       </div>
+      ${renderLoadMoreBar('updates:feed', filteredFeed.length, filteredFeedAll.length, 'renderUpdates', { compact: true })}
     </div>
 
-    <div class="panel-box">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <h3>Workspace Tracker Markdown</h3>
-        <div style="display:flex;gap:6px">
-          <button class="dv-btn" onclick="copyTextToClipboard(buildTrackerMarkdown(),'Tracker copied')">Copy</button>
-          <button class="dv-btn" onclick="downloadMarkdownFile('WORKSPACE_TRACKER.md',buildTrackerMarkdown())">Download .md</button>
+    <details class="panel-box hub-accordion-panel" ${hubAccordionIsOpen('acc:trackerMd', false) ? 'open' : ''} ontoggle="syncHubAccordion(this,'acc:trackerMd')">
+      <summary class="hub-accordion-sum">
+        <div>
+          <h3>Workspace Tracker Markdown</h3>
+          <p class="panel-sub" style="margin-bottom:0">Live snapshot of all clients, tasks, and urgent emails.</p>
         </div>
-      </div>
-      <p class="panel-sub">Live snapshot of all clients, tasks, and urgent emails.</p>
+        <div style="display:flex;gap:6px;align-items:center" onclick="event.stopPropagation()">
+          <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();copyTextToClipboard(buildTrackerMarkdown(),'Tracker copied')">Copy</button>
+          <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();downloadMarkdownFile('WORKSPACE_TRACKER.md',buildTrackerMarkdown())">Download .md</button>
+          <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span>
+        </div>
+      </summary>
       <pre class="md-pre">${esc(trackerMd)}</pre>
-    </div>
+    </details>
   </div>
 
-  ${latestLog ? `<div class="panel-box">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <h3>Latest Daily Log — ${esc(latestLog.date)}</h3>
-      <div style="display:flex;gap:6px">
-        <button class="dv-btn" onclick="copyTextToClipboard(STORE.dailyLogs[0].markdown,'Daily log copied')">Copy</button>
-        <button class="dv-btn" onclick="downloadMarkdownFile('${esc(latestLog.date)}.md',STORE.dailyLogs[0].markdown)">Download .md</button>
+  ${latestLog ? `<details class="panel-box hub-accordion-panel" ${hubAccordionIsOpen('acc:latestLog', false) ? 'open' : ''} ontoggle="syncHubAccordion(this,'acc:latestLog')">
+    <summary class="hub-accordion-sum">
+      <div>
+        <h3>Latest Daily Log — ${esc(latestLog.date)}</h3>
+        <p class="panel-sub" style="margin-bottom:0">Generated ${esc(relTime(latestLog.createdAt))} · ${latestLog.doneCount}/${latestLog.totalCount} checklist items completed.</p>
       </div>
-    </div>
-    <p class="panel-sub">Generated ${esc(relTime(latestLog.createdAt))} · ${latestLog.doneCount}/${latestLog.totalCount} checklist items completed.</p>
+      <div style="display:flex;gap:6px;align-items:center" onclick="event.stopPropagation()">
+        <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();copyTextToClipboard(STORE.dailyLogs[0].markdown,'Daily log copied')">Copy</button>
+        <button class="dv-btn" type="button" onclick="event.preventDefault();event.stopPropagation();downloadMarkdownFile('${esc(latestLog.date)}.md',STORE.dailyLogs[0].markdown)">Download .md</button>
+        <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span>
+      </div>
+    </summary>
     <pre class="md-pre">${esc(latestLog.markdown)}</pre>
-  </div>` : ''}`;
+  </details>` : ''}`;
 }
 
 // ---------------------------------------------------------------- Support & Blockers View
@@ -6158,6 +7313,8 @@ function renderSupport() {
   const crits = computeCriticalTasks();
   const urgentEmails = STORE.emailSummaries.filter((m) => m.urgency === 'high' || m.needsReply);
 
+  const shownCrits = crits.slice(0, getListLimit('support:crit', PAGE_LIMIT_DEFAULT));
+  const shownUrgentEmails = urgentEmails.slice(0, getListLimit('support:emails', PAGE_LIMIT_DEFAULT));
   wrap.innerHTML = `<div class="dv-head">
     <div class="dv-title">Critical Tasks &amp; Support</div>
     <span class="dv-sub num">${crits.length} critical task${crits.length === 1 ? '' : 's'} · ${urgentEmails.length} email${urgentEmails.length === 1 ? '' : 's'} needing attention</span>
@@ -6167,7 +7324,7 @@ function renderSupport() {
       <h3>Blocked, Overdue &amp; Urgent Tasks</h3>
       <p class="panel-sub">Automatically flagged whenever a task is blocked, past due date, or marked Urgent.</p>
       ${crits.length
-        ? `<div class="feed-list">${crits.map((c) => {
+        ? `<div class="feed-list">${shownCrits.map((c) => {
           const t = c.task;
           const rLbl = c.reasons.map((r) => r.label).join(' · ');
           return `<div class="feed-item">
@@ -6178,14 +7335,14 @@ function renderSupport() {
             </div>
             <button class="dv-btn primary" type="button" onclick="openDetail('${esc(t.id)}')">Open</button>
           </div>`;
-        }).join('')}</div>`
+        }).join('')}</div>${renderLoadMoreBar('support:crit', shownCrits.length, crits.length, 'renderSupport', { compact: true })}`
         : '<div style="color:var(--muted);font-size:13px;padding:10px 0">All clear — no blocked, overdue, or urgent tasks right now.</div>'}
     </div>
     <div class="panel-box">
       <h3>Urgent &amp; Needs-Reply Emails</h3>
       <p class="panel-sub">Client emails flagged for fast follow-up.</p>
       ${urgentEmails.length
-        ? `<div class="email-list">${urgentEmails.map(renderEmailRowHtml).join('')}</div>`
+        ? `<div class="email-list">${shownUrgentEmails.map(renderEmailRowHtml).join('')}</div>${renderLoadMoreBar('support:emails', shownUrgentEmails.length, urgentEmails.length, 'renderSupport', { compact: true })}`
         : '<div style="color:var(--muted);font-size:13px;padding:10px 0">All clear — no urgent emails awaiting reply.</div>'}
     </div>
   </div>`;
@@ -7272,13 +8429,13 @@ function normalizeSubtask(s) {
 
 function getSubtaskNeonColor(status) {
   switch (status) {
-    case 'done': return '#39ff14';
-    case 'progress': return '#ffbe0b';
-    case 'review': return '#a855f7';
-    case 'blocked': return '#ff3b6b';
-    case 'next': return '#00f0ff';
-    case 'queue': return '#ff7b00';
-    default: return '#00ffa3';
+    case 'done': return '#16a34a';
+    case 'progress': return '#d97706';
+    case 'review': return '#64748b';
+    case 'blocked': return '#dc2626';
+    case 'next': return '#475569';
+    case 'queue': return '#64748b';
+    default: return '#64748b';
   }
 }
 
@@ -7993,7 +9150,7 @@ function renderSubtaskTree() {
   };
 
   const rootKids = childrenMap.get('__root__') || [];
-  const rootCol = '#00f0ff';
+  const rootCol = '#64748b';
   rootEl.innerHTML = `<div class="wt-root-col">
     <div class="wt-node wt-node-root" id="wt-node-__root__" data-wire-col="${rootCol}" style="--node-neon:${rootCol}" ondragover="onWtDragOver(event,'__root__')" ondragleave="onWtDragLeave(event)" ondrop="onWtDrop(event,'__root__')">
       <div class="wt-root-eyebrow">ROOT TASK · ${esc(t.client)}</div>
@@ -8008,7 +9165,7 @@ function renderSubtaskTree() {
     </div>
     ${rootKids.length
       ? `<div class="wt-children wt-children-root">${rootKids.map((k) => renderBranch(k, 1)).join('')}</div>`
-      : `<div class="wt-empty-hint">Add your first subtask above — blazing star-pulse neon wires will branch down and shift color for every child task.</div>`}
+      : `<div class="wt-empty-hint">Add your first subtask above — clean branch connectors will organize every child task underneath.</div>`}
   </div>`;
 
   renderWtInspector();
@@ -8066,12 +9223,11 @@ function drawSubtaskTreeWires() {
     const p2 = pt(childEl, 'top');
     const midY = p1.y + Math.max(22, (p2.y - p1.y) * 0.52);
     const d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${p1.x.toFixed(1)} ${midY.toFixed(1)}, ${p2.x.toFixed(1)} ${midY.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-    const cStart = parentEl.dataset.wireCol || '#00f0ff';
-    const cEnd = childEl.dataset.wireCol || NEON_SPECTRUM[delayIdx % NEON_SPECTRUM.length];
+    const cStart = '#64748b';
+    const cEnd = '#94a3b8';
     const gradId = `wtGrad-${delayIdx}`;
     defs += `<linearGradient id="${gradId}" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="${cStart}"/>
-      <stop offset="50%" stop-color="${NEON_SPECTRUM[(delayIdx + 2) % NEON_SPECTRUM.length]}"/>
       <stop offset="100%" stop-color="${cEnd}"/>
     </linearGradient>`;
     const durFast = (1.1 + (delayIdx % 3) * 0.18).toFixed(2);
@@ -9041,6 +10197,7 @@ function trashDaysLeft(entry) {
 
 function vaultTypeLabel(t) {
   switch (t) {
+    case 'client': return 'Client';
     case 'task': return 'Task';
     case 'email': return 'Email';
     case 'cliCommand': return 'CLI Button';
@@ -9055,7 +10212,9 @@ function vaultTypeLabel(t) {
 
 function applyRestorePayload(entry) {
   const p = JSON.parse(JSON.stringify(entry.payload));
-  if (entry.itemType === 'task' && p?.id) {
+  if (entry.itemType === 'client' && p?.slug) {
+    restoreClientBundleSilent(p);
+  } else if (entry.itemType === 'task' && p?.id) {
     if (!STORE.tasks.some((x) => x.id === p.id)) STORE.tasks.unshift(p);
   } else if (entry.itemType === 'email' && p?.messageId) {
     const d = new Set(STORE.settings.dismissedEmailIds || []);
@@ -9086,7 +10245,9 @@ function applyRestorePayload(entry) {
 
 function removeRestoredPayload(entry) {
   const p = entry.payload;
-  if (entry.itemType === 'task' && p?.id) STORE.tasks = STORE.tasks.filter((x) => x.id !== p.id);
+  if (entry.itemType === 'client' && p?.slug) {
+    removeClientDataSilent(p.slug);
+  } else if (entry.itemType === 'task' && p?.id) STORE.tasks = STORE.tasks.filter((x) => x.id !== p.id);
   else if (entry.itemType === 'email' && p?.messageId) {
     const d = new Set(STORE.settings.dismissedEmailIds || []);
     d.add(p.messageId);
@@ -9222,6 +10383,7 @@ function renderVault() {
 
   const types = [
     ['all', 'All'],
+    ['client', 'Clients'],
     ['task', 'Tasks'],
     ['email', 'Emails'],
     ['cliCommand', 'CLI Buttons'],
@@ -9230,7 +10392,9 @@ function renderVault() {
     ['cliCopyLog', 'Copy Log'],
   ];
 
-  const rowsHtml = filtered.length ? filtered.map((item) => {
+  const vaultLimitKey = `vault:${vaultTab}`;
+  const shownVault = filtered.slice(0, getListLimit(vaultLimitKey, PAGE_LIMIT_DEFAULT));
+  const rowsHtml = filtered.length ? shownVault.map((item) => {
     const daysLeft = vaultTab === 'trash' ? trashDaysLeft(item) : null;
     const retTxt = vaultTab === 'trash'
       ? `<span class="${daysLeft <= 3 ? 'crit-label' : 'ov-meta-text'}">${daysLeft}d left</span>`
@@ -9302,6 +10466,7 @@ function renderVault() {
       </div>
     </div>
     <div class="vault-list">${rowsHtml}</div>
+    ${renderLoadMoreBar(vaultLimitKey, shownVault.length, filtered.length, 'renderVault')}
   </div>`;
 }
 
@@ -10605,8 +11770,8 @@ function buildDemoRecords() {
       due: dateOnly(2), created: iso(4), started: iso(3), notes: 'Interactive calculator module in HubSpot CMS with responsive mobile layout.', blocker: null, isDemo: true,
       timeLogs: [{ id: 'dtl-1', minutes: 95, note: 'Wireframed layout & built HubL module', at: iso(2) }, { id: 'dtl-2', minutes: 45, note: 'Mobile responsive polish', at: iso(1) }],
       subtasks: [
-        { id: 'dsub-1', text: 'Create calculator HubL module', notes: 'Include monthly kWh slider and ZIP incentive lookup placeholder.', status: 'done', done: true, parentId: null, priority: 'high', due: dateOnly(-1), neonColor: '#00f0ff', updatedAt: iso(2) },
-        { id: 'dsub-2', text: 'Add slider UI & animation', notes: 'Smooth glassmorphic range control with keyboard arrow support.', status: 'progress', done: false, parentId: 'dsub-1', priority: 'high', due: dateOnly(1), neonColor: '#ff2cf7', updatedAt: iso(1) },
+        { id: 'dsub-1', text: 'Create calculator HubL module', notes: 'Include monthly kWh slider and ZIP incentive lookup placeholder.', status: 'done', done: true, parentId: null, priority: 'high', due: dateOnly(-1), neonColor: '#16a34a', updatedAt: iso(2) },
+        { id: 'dsub-2', text: 'Add slider UI & animation', notes: 'Smooth range control with keyboard arrow support.', status: 'progress', done: false, parentId: 'dsub-1', priority: 'high', due: dateOnly(1), neonColor: '#64748b', updatedAt: iso(1) },
         { id: 'dsub-3', text: 'Connect form submission trigger', notes: 'Pass calculated estimate into hidden HubSpot form fields.', status: 'next', done: false, parentId: 'dsub-2', priority: 'normal', due: dateOnly(2), neonColor: '#39ff14', updatedAt: iso(0) },
         { id: 'dsub-4', text: 'QA mobile breakpoints', notes: 'Verify 375px, 768px, and 1440px viewports.', status: 'review', done: false, parentId: null, priority: 'normal', due: dateOnly(2), neonColor: '#ffbe0b', updatedAt: iso(0) },
         { id: 'dsub-5', text: 'Check Safari input contrast', notes: 'Ensure dark & light mode labels are readable.', status: 'queue', done: false, parentId: 'dsub-4', priority: 'low', due: dateOnly(3), neonColor: '#a855f7', updatedAt: iso(0) },
@@ -10643,7 +11808,7 @@ function buildDemoRecords() {
       due: dateOnly(-1), created: iso(7), started: iso(6), done: iso(1), notes: '3-part email sequence scheduled and verified in HubSpot.', blocker: null, isDemo: true,
       timeLogs: [{ id: 'dtl-6', minutes: 120, note: 'Templates, UTM links & litmus QA', at: iso(1) }],
       subtasks: [
-        { id: 'dsub-11', text: 'Email 1 teaser banner', notes: 'Approved by marketing director.', status: 'done', done: true, parentId: null, priority: 'normal', due: dateOnly(-3), neonColor: '#00f0ff', updatedAt: iso(2) },
+        { id: 'dsub-11', text: 'Email 1 teaser banner', notes: 'Approved by marketing director.', status: 'done', done: true, parentId: null, priority: 'normal', due: dateOnly(-3), neonColor: '#16a34a', updatedAt: iso(2) },
         { id: 'dsub-12', text: 'Email 2 final-hours countdown', notes: 'Verified countdown timer fallback.', status: 'done', done: true, parentId: 'dsub-11', priority: 'normal', due: dateOnly(-1), neonColor: '#39ff14', updatedAt: iso(1) },
       ],
     },
@@ -11182,8 +12347,9 @@ function renderDocsListOnly() {
   const rail = document.getElementById('docListRail');
   if (!rail) return;
   const docs = filteredClientDocs();
+  const shownDocs = docs.slice(0, getListLimit('docs:list', PAGE_LIMIT_DEFAULT));
   rail.innerHTML = docs.length
-    ? docs.map((d) => {
+    ? shownDocs.map((d) => {
       const snip = stripHtmlPlain(d.contentHtml).slice(0, 88);
       return `<button type="button" class="doc-list-item ${activeDocId === d.id ? 'active' : ''}" onclick="selectClientDoc('${esc(d.id)}')">
         <div class="dli-top">
@@ -11195,7 +12361,7 @@ function renderDocsListOnly() {
         <div class="dli-snip">${esc(snip || 'Empty document…')}</div>
         <div class="dli-meta"><span>${esc(d.status || 'draft')}</span><span>${esc(relTime(d.updatedAt))}</span></div>
       </button>`;
-    }).join('')
+    }).join('') + renderLoadMoreBar('docs:list', shownDocs.length, docs.length, 'renderDocsListOnly', { compact: true })
     : `<div class="doc-empty-list">No documents match your search.</div>`;
 }
 
@@ -12345,7 +13511,8 @@ function buildToolsGridMarkup(filtered, totalCount) {
       </div>
     `;
   }
-  return `<div class="tools-grid">${filtered.map((t) => renderToolCardHtml(t)).join('')}</div>`;
+  const shownTools = filtered.slice(0, getListLimit('tools:grid', PAGE_LIMIT_DEFAULT));
+  return `<div class="tools-grid">${shownTools.map((t) => renderToolCardHtml(t)).join('')}</div>${renderLoadMoreBar('tools:grid', shownTools.length, filtered.length, 'renderToolsGridOnly')}`;
 }
 
 function renderToolsGridOnly() {
@@ -15963,7 +17130,7 @@ function wireCollapsibleBoxes(root) {
   const map = getCollapsedBoxesMap();
   const candidates = scope.querySelectorAll('.panel-box, .brief-panel, .d-extras-box, .check-card, .d-reorder-sec[data-sec="fields"], .fc-insp-section');
   candidates.forEach((box, idx) => {
-    if (box.dataset.collapseWired === '1') return;
+    if (box.tagName === 'DETAILS' || box.dataset.collapseWired === '1') return;
     const head = box.querySelector(':scope > .ov-section-head, :scope > .d-extras-head, :scope > .d-sec-drag-head, :scope > .brief-head, :scope > h3, :scope > .fc-sec-lbl, :scope > .label');
     if (!head) return;
     const rawLabel = (head.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 42);
@@ -15971,24 +17138,49 @@ function wireCollapsibleBoxes(root) {
     box.dataset.collapseWired = '1';
     box.dataset.collapseKey = key;
 
+    const grp = document.createElement('span');
+    grp.className = 'acc-chev-group';
+    const expBadge = document.createElement('span');
+    expBadge.className = 'acc-exp-badge';
+    expBadge.setAttribute('aria-hidden', 'true');
+    expBadge.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleCollapsibleBox(box, key, btn);
+    });
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'box-collapse-btn';
     btn.setAttribute('aria-expanded', 'true');
     btn.setAttribute('aria-label', `Collapse or expand ${rawLabel || 'section'}`);
     btn.title = 'Collapse section';
-    btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       toggleCollapsibleBox(box, key, btn);
     });
 
+    grp.appendChild(expBadge);
+    grp.appendChild(btn);
+
+    head.classList.add('collapsible-head-clickable');
     if (head.tagName === 'H3' || head.classList.contains('fc-sec-lbl') || head.classList.contains('label')) {
       head.classList.add('collapsible-head-inline');
-      head.appendChild(btn);
-    } else {
-      head.appendChild(btn);
     }
+    head.appendChild(grp);
+
+    head.addEventListener('click', (e) => {
+      if (e.target.closest('button, a, input, select, textarea, label, [role="button"]')) return;
+      toggleCollapsibleBox(box, key, btn);
+    });
+    head.setAttribute('tabindex', '0');
+    head.addEventListener('keydown', (e) => {
+      if (e.target !== head) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleCollapsibleBox(box, key, btn);
+      }
+    });
 
     if (map[key]) {
       box.classList.add('is-box-collapsed');
@@ -15996,7 +17188,128 @@ function wireCollapsibleBoxes(root) {
       btn.title = 'Expand section';
     }
   });
+  ensureAccordionPopoverBound();
 }
+
+let hubAccPopoverEl = null;
+let hubAccPopoverBound = false;
+let hubAccPopoverTarget = null;
+let hubAccPopoverTimer = null;
+
+function getHubAccPopover() {
+  if (!hubAccPopoverEl || !document.body.contains(hubAccPopoverEl)) {
+    hubAccPopoverEl = document.createElement('div');
+    hubAccPopoverEl.id = 'hubAccPopover';
+    hubAccPopoverEl.className = 'hub-acc-popover';
+    hubAccPopoverEl.setAttribute('role', 'tooltip');
+    hubAccPopoverEl.hidden = true;
+    document.body.appendChild(hubAccPopoverEl);
+  }
+  return hubAccPopoverEl;
+}
+
+function buildAccordionPopoverInfo(head) {
+  const details = head.closest('details.hub-accordion-panel');
+  const box = details || head.closest('[data-collapse-wired="1"]');
+  if (!box) return null;
+  const isOpen = details ? details.open : !box.classList.contains('is-box-collapsed');
+  const cloneTitle = head.cloneNode(true);
+  cloneTitle.querySelectorAll('.acc-chev-group, .acc-exp-badge, .box-collapse-btn, .hub-acc-chev, button').forEach((n) => n.remove());
+  const title = (cloneTitle.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'Section';
+
+  const bodyNodes = [...box.children].filter((el) => el !== head && !el.matches('summary, script, style'));
+  let previewText = '';
+  let itemCount = 0;
+  for (const el of bodyNodes) {
+    const items = el.querySelectorAll('li, tr, .cbe-row, .email-row, .ai-report-change-row, .cms-diff-row, .feed-item, .vault-row');
+    if (items.length > itemCount) itemCount = items.length;
+    if (!previewText) {
+      const txt = (el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (txt) previewText = txt.slice(0, 130);
+    }
+  }
+  if (!previewText && bodyNodes.length) previewText = 'Contains additional details and controls.';
+  return { title, isOpen, previewText, itemCount };
+}
+
+function showHubAccPopover(head) {
+  const info = buildAccordionPopoverInfo(head);
+  if (!info) return;
+  const pop = getHubAccPopover();
+  const countTxt = info.itemCount > 0 ? `${info.itemCount} item${info.itemCount === 1 ? '' : 's'} · ` : '';
+  pop.innerHTML = `<div class="hap-top">
+    <span class="hap-title">${esc(info.title)}</span>
+    <span class="acc-exp-badge is-static ${info.isOpen ? 'is-open' : ''}">${info.isOpen ? 'Expanded' : 'Expandable'}</span>
+  </div>
+  <div class="hap-body">${esc(info.previewText || 'More details available inside.')}${info.previewText && info.previewText.length >= 130 ? '…' : ''}</div>
+  <div class="hap-hint">${countTxt}${info.isOpen ? 'Click title or chevron to collapse' : 'Click title or chevron to expand & view'}</div>`;
+  pop.hidden = false;
+  pop.classList.add('is-visible');
+
+  const rect = head.getBoundingClientRect();
+  const popW = Math.min(310, window.innerWidth - 20);
+  pop.style.width = `${popW}px`;
+  const popH = pop.offsetHeight || 90;
+  let left = rect.left;
+  if (left + popW > window.innerWidth - 12) left = window.innerWidth - popW - 12;
+  if (left < 12) left = 12;
+  let top = rect.bottom + 6;
+  if (top + popH > window.innerHeight - 12) {
+    top = Math.max(12, rect.top - popH - 6);
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function hideHubAccPopover() {
+  clearTimeout(hubAccPopoverTimer);
+  hubAccPopoverTarget = null;
+  if (hubAccPopoverEl) {
+    hubAccPopoverEl.classList.remove('is-visible');
+    hubAccPopoverEl.hidden = true;
+  }
+}
+
+function ensureAccordionPopoverBound() {
+  if (hubAccPopoverBound) return;
+  hubAccPopoverBound = true;
+  const matchHead = (t) => t?.closest?.('.collapsible-head-clickable, .hub-accordion-sum');
+  document.addEventListener('mouseover', (e) => {
+    const head = matchHead(e.target);
+    if (!head) return;
+    if (e.target.closest('button:not(.box-collapse-btn), a, input, select')) {
+      hideHubAccPopover();
+      return;
+    }
+    if (hubAccPopoverTarget === head) return;
+    hubAccPopoverTarget = head;
+    clearTimeout(hubAccPopoverTimer);
+    hubAccPopoverTimer = setTimeout(() => {
+      if (hubAccPopoverTarget === head) showHubAccPopover(head);
+    }, 180);
+  });
+  document.addEventListener('mouseout', (e) => {
+    if (!hubAccPopoverTarget) return;
+    const head = matchHead(e.target);
+    if (head === hubAccPopoverTarget && !head.contains(e.relatedTarget)) {
+      hideHubAccPopover();
+    }
+  });
+  document.addEventListener('focusin', (e) => {
+    const head = matchHead(e.target);
+    if (head && e.target === head) {
+      hubAccPopoverTarget = head;
+      showHubAccPopover(head);
+    }
+  });
+  document.addEventListener('focusout', (e) => {
+    if (hubAccPopoverTarget && e.target === hubAccPopoverTarget) hideHubAccPopover();
+  });
+  document.addEventListener('click', () => hideHubAccPopover());
+  document.addEventListener('scroll', () => hideHubAccPopover(), true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHubAccPopover(); });
+}
+ensureAccordionPopoverBound();
 
 // ================================================================
 // HUMAN vs AI ASSISTANT ACTIVITY TRACKER & STATUS-CHANGE REPORTS
@@ -16138,19 +17451,23 @@ function renderAiStatusReportsListHtml(reports) {
   if (!reports || !reports.length) {
     return '<div class="d-extras-empty" style="padding:12px 0">No AI status-change reports yet. Whenever the AI Assistant creates a task or moves a task status, a transparency report is automatically generated here.</div>';
   }
-  return `<div class="ai-reports-list">${reports.slice(0, 12).map((r) => `
-    <div class="ai-report-card">
-      <div class="ai-report-head">
+  const shownReports = reports.slice(0, getListLimit('aiReports', PAGE_LIMIT_DEFAULT));
+  return `<div class="ai-reports-list">${shownReports.map((r, idx) => {
+    const accKey = `acc:aiRpt:${r.id}`;
+    const isOpen = hubAccordionIsOpen(accKey, idx === 0);
+    return `<details class="ai-report-card hub-accordion-panel" ${isOpen ? 'open' : ''} ontoggle="syncHubAccordion(this,'${esc(accKey)}')">
+      <summary class="ai-report-head hub-accordion-sum">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
           ${actorBadgeHtml('assistant')}
           <strong class="ai-report-title">${r.changeCount} status change${r.changeCount === 1 ? '' : 's'}</strong>
           <span class="feed-time mono">${esc(relTime(r.createdAt))}</span>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button type="button" class="dv-btn" onclick="copyAiStatusReport('${esc(r.id)}')">Copy</button>
-          <button type="button" class="dv-btn" onclick="downloadAiStatusReport('${esc(r.id)}')">Download .md</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" onclick="event.stopPropagation()">
+          <button type="button" class="dv-btn" onclick="event.preventDefault();event.stopPropagation();copyAiStatusReport('${esc(r.id)}')">Copy</button>
+          <button type="button" class="dv-btn" onclick="event.preventDefault();event.stopPropagation();downloadAiStatusReport('${esc(r.id)}')">Download .md</button>
+          <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span>
         </div>
-      </div>
+      </summary>
       <div class="ai-report-prompt">${esc(r.prompt || '')}</div>
       <div class="ai-report-changes">
         ${(r.changes || []).map((c) => `
@@ -16161,8 +17478,8 @@ function renderAiStatusReportsListHtml(reports) {
           </div>
         `).join('')}
       </div>
-    </div>
-  `).join('')}</div>`;
+    </details>`;
+  }).join('')}</div>${renderLoadMoreBar('aiReports', shownReports.length, reports.length, currentView === 'ai-audit' ? 'renderAiAuditView' : 'renderUpdates')}`;
 }
 
 function setActivityActorFilter(f) {
@@ -16382,9 +17699,10 @@ function renderAiAuditView() {
     </div>
     <div class="feed-list audit-feed-list">
       ${filtered.length
-        ? filtered.slice(0, 120).map((f) => renderActivityFeedItemHtml(f)).join('')
+        ? filtered.slice(0, getListLimit('audit:feed', PAGE_LIMIT_DEFAULT)).map((f) => renderActivityFeedItemHtml(f)).join('')
         : '<div class="d-extras-empty" style="padding:16px 0">No matching audit entries found.</div>'}
     </div>
+    ${renderLoadMoreBar('audit:feed', Math.min(filtered.length, getListLimit('audit:feed', PAGE_LIMIT_DEFAULT)), filtered.length, 'renderAiAuditView')}
   </div>`;
 }
 
@@ -18181,7 +19499,8 @@ async function executeCmsApprovedBatch() {
 function renderCmsModeBody(visiblePages) {
   const mode = cmsBulkState.mode;
   if (mode === 'create') {
-    const rowsHtml = cmsBulkState.createOpts.rows.map((r) => `
+    const shownCreateRows = cmsBulkState.createOpts.rows.slice(0, getListLimit('cms:create', PAGE_LIMIT_DEFAULT));
+    const rowsHtml = shownCreateRows.map((r) => `
       <tr>
         <td><input type="text" class="cms-cell-input" value="${esc(r.name)}" placeholder="Page name" oninput="updateCmsCreateRow('${esc(r.id)}','name',this.value)"></td>
         <td><input type="text" class="cms-cell-input mono" value="${esc(r.slug)}" placeholder="services/page-slug" oninput="updateCmsCreateRow('${esc(r.id)}','slug',this.value)"></td>
@@ -18210,6 +19529,7 @@ function renderCmsModeBody(visiblePages) {
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
+      ${renderLoadMoreBar('cms:create', shownCreateRows.length, cmsBulkState.createOpts.rows.length, 'renderCmsBulkView', { compact: true })}
       <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mt-3">
         <button type="button" class="dv-btn" onclick="addCmsCreateRow()">+ Add Row</button>
         <button type="button" class="dv-btn primary" onclick="queueCmsCreateRows()">Queue New Draft Pages</button>
@@ -18222,7 +19542,8 @@ function renderCmsModeBody(visiblePages) {
   }
 
   if (mode === 'seo') {
-    const rowsHtml = visiblePages.map((p) => {
+    const shownSeoPages = visiblePages.slice(0, getListLimit('cms:seo', PAGE_LIMIT_DEFAULT));
+    const rowsHtml = shownSeoPages.map((p) => {
       const checked = cmsBulkState.selectedIds.has(p.id);
       const ed = cmsBulkState.seoEdits[p.id] || {};
       const nameVal = ed.name !== undefined ? ed.name : p.name;
@@ -18255,6 +19576,7 @@ function renderCmsModeBody(visiblePages) {
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
+      ${renderLoadMoreBar('cms:seo', shownSeoPages.length, visiblePages.length, 'renderCmsBulkView', { compact: true })}
       <div class="d-flex justify-content-end mt-3">
         <button type="button" class="dv-btn primary" onclick="queueCmsSeoEdits()">Queue SEO &amp; Slug Draft Updates</button>
       </div>
@@ -18283,10 +19605,16 @@ function renderCmsModeBody(visiblePages) {
         <label class="ev-check-label"><input type="checkbox" ${cmsBulkState.replaceOpts.scopes.moduleFields ? 'checked' : ''} onchange="cmsBulkState.replaceOpts.scopes.moduleFields=this.checked;renderCmsBulkView()"> Module/Body Content</label>
       </div>
       ${previewRows.length
-        ? `<div class="cms-diff-list mb-3">${previewRows.map(({ page, hits }) => `<div class="cms-diff-card">
-            <div class="cms-diff-card-head"><b>${esc(page.name)}</b><span class="ov-meta-text">${hits.length} field match(es)</span></div>
-            ${hits.map((h) => `<div class="cms-diff-row"><div class="cms-diff-field mono">${esc(h.fieldPath)}</div><div class="cms-diff-before">${esc(h.before.slice(0, 180))}</div><div class="cms-diff-arrow">→</div><div class="cms-diff-after">${esc(h.after.slice(0, 180))}</div></div>`).join('')}
-          </div>`).join('')}</div>`
+        ? (() => {
+          const shownPrev = previewRows.slice(0, getListLimit('cms:replace', PAGE_LIMIT_DEFAULT));
+          return `<div class="cms-diff-list mb-3">${shownPrev.map(({ page, hits }, idx) => {
+            const accKey = `acc:cmsRep:${page.id}`;
+            return `<details class="cms-diff-card hub-accordion-panel" ${hubAccordionIsOpen(accKey, idx === 0) ? 'open' : ''} ontoggle="syncHubAccordion(this,'${esc(accKey)}')">
+              <summary class="cms-diff-card-head hub-accordion-sum"><b>${esc(page.name)}</b><span class="hub-acc-meta">${hits.length} field match(es) <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span></span></summary>
+              ${hits.map((h) => `<div class="cms-diff-row"><div class="cms-diff-field mono">${esc(h.fieldPath)}</div><div class="cms-diff-before">${esc(h.before.slice(0, 180))}</div><div class="cms-diff-arrow">→</div><div class="cms-diff-after">${esc(h.after.slice(0, 180))}</div></div>`).join('')}
+            </details>`;
+          }).join('')}</div>${renderLoadMoreBar('cms:replace', shownPrev.length, previewRows.length, 'renderCmsBulkView', { compact: true })}`;
+        })()
         : `<div class="git-empty-state mb-3">${cmsBulkState.replaceOpts.find ? 'No matches found across the selected pages.' : 'Enter text above and click Preview Hits to inspect exact before/after snippets.'}</div>`}
       <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
         <span class="ov-meta-text">${totalHits} field replacement(s) across ${previewRows.length} page(s)</span>
@@ -18306,7 +19634,7 @@ function renderCmsModeBody(visiblePages) {
       <div class="cms-table-scroll mb-3">
         <table class="cms-table">
           <thead><tr><th style="width:36px"><input type="checkbox" ${visiblePages.every((p) => cmsBulkState.selectedIds.has(p.id)) ? 'checked' : ''} onchange="toggleCmsSelectAll(this.checked)"></th><th>Source Page</th><th>Planned Staging Clone Name</th><th>Planned Slug</th></tr></thead>
-          <tbody>${visiblePages.map((p) => {
+          <tbody>${visiblePages.slice(0, getListLimit('cms:clone', PAGE_LIMIT_DEFAULT)).map((p) => {
             const cName = `${cmsBulkState.cloneOpts.namePrefix || ''}${p.name || 'Page'}${cmsBulkState.cloneOpts.nameSuffix || ''}`.trim();
             const cSlug = `${cmsBulkState.cloneOpts.slugPrefix || ''}${String(p.slug || sanitizeSlug(p.name || 'page')).replace(/^\/+/, '')}`;
             return `<tr>
@@ -18318,6 +19646,7 @@ function renderCmsModeBody(visiblePages) {
           }).join('')}</tbody>
         </table>
       </div>
+      ${renderLoadMoreBar('cms:clone', Math.min(visiblePages.length, getListLimit('cms:clone', PAGE_LIMIT_DEFAULT)), visiblePages.length, 'renderCmsBulkView', { compact: true })}
       <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
         <span class="ov-meta-text">${selectedPages.length} page(s) selected for staging draft cloning</span>
         <button type="button" class="dv-btn primary" onclick="queueCmsClones()">Queue Staging Draft Clones</button>
@@ -18345,19 +19674,23 @@ function renderCmsModeBody(visiblePages) {
       <label class="field-label mt-0">New field value (merges safely without wiping untouched modules)</label>
       <textarea class="dlg-input w-100" rows="3" placeholder="Enter updated module text, heading, CTA label, or HTML snippet…" oninput="cmsBulkState.moduleOpts.newValue=this.value">${esc(cmsBulkState.moduleOpts.newValue)}</textarea>
     </div>
-    ${cmsBulkState.moduleOpts.fieldPath ? `<div class="cms-table-scroll mb-3">
-      <table class="cms-table">
-        <thead><tr><th>Page</th><th>Current Value</th><th>New Draft Value</th></tr></thead>
-        <tbody>${visiblePages.filter((p) => cmsBulkState.selectedIds.has(p.id)).map((p) => {
-          const mf = (p.moduleFields || []).find((m) => m.path === cmsBulkState.moduleOpts.fieldPath);
-          return `<tr>
-            <td><b>${esc(p.name)}</b></td>
-            <td class="mono">${esc(mf ? mf.value.slice(0, 120) : '(field absent on this page)')}</td>
-            <td class="mono">${esc(cmsBulkState.moduleOpts.newValue.slice(0, 120) || '(empty)')}</td>
-          </tr>`;
-        }).join('')}</tbody>
-      </table>
-    </div>` : ''}
+    ${cmsBulkState.moduleOpts.fieldPath ? (() => {
+      const modPages = visiblePages.filter((p) => cmsBulkState.selectedIds.has(p.id));
+      const shownMod = modPages.slice(0, getListLimit('cms:modules', PAGE_LIMIT_DEFAULT));
+      return `<div class="cms-table-scroll mb-3">
+        <table class="cms-table">
+          <thead><tr><th>Page</th><th>Current Value</th><th>New Draft Value</th></tr></thead>
+          <tbody>${shownMod.map((p) => {
+            const mf = (p.moduleFields || []).find((m) => m.path === cmsBulkState.moduleOpts.fieldPath);
+            return `<tr>
+              <td><b>${esc(p.name)}</b></td>
+              <td class="mono">${esc(mf ? mf.value.slice(0, 120) : '(field absent on this page)')}</td>
+              <td class="mono">${esc(cmsBulkState.moduleOpts.newValue.slice(0, 120) || '(empty)')}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>
+      </div>${renderLoadMoreBar('cms:modules', shownMod.length, modPages.length, 'renderCmsBulkView', { compact: true })}`;
+    })() : ''}
     <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap">
       <span class="ov-meta-text">${discovered.length} editable module field(s) discovered across selected pages</span>
       <button type="button" class="dv-btn primary" onclick="queueCmsModuleUpdates()">Queue Module Draft Updates</button>
@@ -18380,83 +19713,113 @@ function renderCmsBulkView() {
   }
   const tok = cmsBulkState.tokenStatus;
   const visiblePages = getFilteredCmsPages();
-  const tokenLabel = tok?.configured
-    ? `Server token ready (${tok.envVarName})`
-    : `Offline dry-run mode — set ${tok?.envVarName || 'HUBSPOT_TOKEN_<SLUG>'} in Settings → Secrets for live reads`;
+  const hasPages = visiblePages.length > 0 || cmsBulkState.mode === 'create';
+  const hasQueue = cmsBulkState.queue.length > 0;
+  const modeShort = tok?.configured ? 'Live API Ready' : 'Dry-Run Mode';
+  const presetsOpen = Boolean(cmsBulkState.presetsOpen);
+  const presetCount = getVisibleCmsPresets(slug).length;
 
   wrap.innerHTML = `<div class="dv-head">
-    <div class="dv-title">HubSpot CMS Bulk Page Editor</div>
-    <select class="s-select" onchange="setCmsClient(this.value)" aria-label="Select client for CMS Bulk Editor">
-      ${names.length ? names.map((n) => `<option value="${esc(n)}" ${n === slug ? 'selected' : ''}>Client: ${esc(n)}</option>`).join('') : '<option value="">No clients yet</option>'}
-    </select>
-    <div class="seg-bar">
-      <button type="button" class="seg-btn ${cmsBulkState.type === 'site-pages' ? 'active' : ''}" onclick="setCmsType('site-pages')">Site Pages</button>
-      <button type="button" class="seg-btn ${cmsBulkState.type === 'landing-pages' ? 'active' : ''}" onclick="setCmsType('landing-pages')">Landing Pages</button>
-    </div>
-    <button type="button" class="dv-btn" onclick="loadCmsDryRunSamples()" title="Load 3 sample pages offline to safely preview diffs and test bulk operations">Load Sample Pages (Dry-Run)</button>
-    <button type="button" class="dv-btn primary" onclick="loadCmsLivePages(false)" ${cmsBulkState.loading ? 'disabled' : ''}>${cmsBulkState.loading ? 'Loading…' : 'Load Live Pages'}</button>
+    <div class="dv-title">HubSpot CMS Bulk Editor</div>
+    <span class="conn-pill is-${tok?.configured ? 'green' : 'orange'}" style="cursor:default" title="${esc(tok?.configured ? `Server token ready (${tok.envVarName})` : `No server token yet — running safely in offline dry-run mode`)}">${esc(modeShort)} · Draft Only</span>
   </div>
 
-  <div class="panel-box">
-    <div class="ov-section-head">
-      <div>
-        <h3>Connection &amp; Draft-Only Safety</h3>
-        <div class="cms-status-line">
-          <span class="conn-pill is-${tok?.configured ? 'green' : 'orange'}" style="cursor:default">API</span>
-          <span>${esc(tokenLabel)}</span>
-          <span>·</span>
-          <span>Draft &amp; Clone Only (no live publish endpoint)</span>
-        </div>
+  <div class="cms-stepper" role="list" aria-label="CMS Bulk Editor steps">
+    <div class="cms-step-pill ${hasPages ? 'is-done' : 'is-active'}" role="listitem">
+      <span class="cms-step-num">${hasPages ? '✓' : '1'}</span>
+      <span class="cms-step-text"><strong>Pick Pages</strong><span>${visiblePages.length ? `${visiblePages.length} loaded · ${cmsBulkState.selectedIds.size} selected` : 'Load sample or live pages'}</span></span>
+    </div>
+    <div class="cms-step-pill ${hasQueue ? 'is-done' : (hasPages ? 'is-active' : '')}" role="listitem">
+      <span class="cms-step-num">${hasQueue ? '✓' : '2'}</span>
+      <span class="cms-step-text"><strong>Choose Action</strong><span>SEO, replace, clone, create, or modules</span></span>
+    </div>
+    <div class="cms-step-pill ${hasQueue ? 'is-active' : ''}" role="listitem">
+      <span class="cms-step-num">3</span>
+      <span class="cms-step-text"><strong>Review &amp; Approve</strong><span>${hasQueue ? `${cmsBulkState.queue.length} queued for diff check` : 'Draft-only human check'}</span></span>
+    </div>
+  </div>
+
+  <div class="cms-step-card">
+    <div class="cms-step-head">
+      <div class="cms-step-head-left">
+        <span class="cms-step-num">1</span>
+        <h3>Select Client &amp; Pages</h3>
       </div>
-      <div class="d-flex align-items-center gap-2 flex-wrap">
-        <input type="search" class="dlg-input" style="min-width:180px;padding:7px 11px" placeholder="Filter pages…" value="${esc(cmsBulkState.searchQuery)}" oninput="cmsBulkState.searchQuery=this.value;renderCmsBulkView()">
-        <select class="s-select" onchange="cmsBulkState.stateFilter=this.value;renderCmsBulkView()">
-          <option value="all" ${cmsBulkState.stateFilter === 'all' ? 'selected' : ''}>All States</option>
-          <option value="PUBLISHED" ${cmsBulkState.stateFilter === 'PUBLISHED' ? 'selected' : ''}>Published</option>
-          <option value="DRAFT" ${cmsBulkState.stateFilter === 'DRAFT' ? 'selected' : ''}>Draft</option>
+      <div class="cms-simple-bar">
+        <select class="s-select" onchange="setCmsClient(this.value)" aria-label="Select client for CMS Bulk Editor">
+          ${names.length ? names.map((n) => `<option value="${esc(n)}" ${n === slug ? 'selected' : ''}>${esc(n)}</option>`).join('') : '<option value="">No clients yet</option>'}
         </select>
+        <div class="seg-bar">
+          <button type="button" class="seg-btn ${cmsBulkState.type === 'site-pages' ? 'active' : ''}" onclick="setCmsType('site-pages')">Site</button>
+          <button type="button" class="seg-btn ${cmsBulkState.type === 'landing-pages' ? 'active' : ''}" onclick="setCmsType('landing-pages')">Landing</button>
+        </div>
+        <button type="button" class="dv-btn" onclick="loadCmsDryRunSamples()" title="Load 3 sample pages offline to test safely">Try Samples</button>
+        <button type="button" class="dv-btn primary" onclick="loadCmsLivePages(false)" ${cmsBulkState.loading ? 'disabled' : ''}>${cmsBulkState.loading ? 'Loading…' : 'Load Live'}</button>
       </div>
     </div>
-    ${cmsBulkState.error ? `<div class="git-guardrail-bar">${esc(cmsBulkState.error)}</div>` : ''}
-    <div class="cms-safety-note">Credentials stay strictly in server environment variables (never browser storage or Google Sheets). Every update merges onto the latest draft and passes through the <b>Human Diff Review Gate</b> before sending.</div>
-  </div>
-
-  <div class="panel-box">
-    <div class="ov-section-head">
-      <div class="seg-bar">
-        <button type="button" class="seg-btn ${cmsBulkState.mode === 'seo' ? 'active' : ''}" onclick="setCmsMode('seo')">SEO &amp; Slugs</button>
-        <button type="button" class="seg-btn ${cmsBulkState.mode === 'replace' ? 'active' : ''}" onclick="setCmsMode('replace')">Find &amp; Replace</button>
-        <button type="button" class="seg-btn ${cmsBulkState.mode === 'clone' ? 'active' : ''}" onclick="setCmsMode('clone')">Clone to Staging</button>
-        <button type="button" class="seg-btn ${cmsBulkState.mode === 'create' ? 'active' : ''}" onclick="setCmsMode('create')">Create / Sheet</button>
-        <button type="button" class="seg-btn ${cmsBulkState.mode === 'modules' ? 'active' : ''}" onclick="setCmsMode('modules')">Modules &amp; Layout</button>
-      </div>
-      <span class="ov-meta-text">${visiblePages.length} shown · ${cmsBulkState.selectedIds.size} selected</span>
+    <div class="cms-simple-bar">
+      <input type="search" class="dlg-input" style="flex:1;min-width:180px;padding:7px 11px" placeholder="Search pages by title or slug…" value="${esc(cmsBulkState.searchQuery)}" oninput="cmsBulkState.searchQuery=this.value;renderCmsBulkView()">
+      <select class="s-select" onchange="cmsBulkState.stateFilter=this.value;renderCmsBulkView()" aria-label="Filter by page state">
+        <option value="all" ${cmsBulkState.stateFilter === 'all' ? 'selected' : ''}>All States</option>
+        <option value="PUBLISHED" ${cmsBulkState.stateFilter === 'PUBLISHED' ? 'selected' : ''}>Published</option>
+        <option value="DRAFT" ${cmsBulkState.stateFilter === 'DRAFT' ? 'selected' : ''}>Draft</option>
+      </select>
     </div>
-    ${renderCmsPresetBar(slug)}
-    ${renderCmsModeBody(visiblePages)}
-    ${cmsBulkState.pagingAfter ? `<div class="d-flex justify-content-center mt-3"><button type="button" class="dv-btn" onclick="loadCmsLivePages(true)">Load Next Page Batch</button></div>` : ''}
+    ${cmsBulkState.error ? `<div class="bs-alert-danger mt-2" style="padding:8px 12px;border-radius:8px;font-size:12.5px">${esc(cmsBulkState.error)}</div>` : ''}
   </div>
 
-  <div class="panel-box">
-    <div class="ov-section-head">
-      <div>
-        <h3>Staged Batch Queue (${cmsBulkState.queue.length})</h3>
-        <div class="ov-meta-text">Inspect every queued diff before pushing drafts or exporting a dry-run bundle.</div>
+  <div class="cms-step-card">
+    <div class="cms-step-head">
+      <div class="cms-step-head-left">
+        <span class="cms-step-num">2</span>
+        <h3>Pick Change</h3>
       </div>
-      <div class="d-flex align-items-center gap-2 flex-wrap">
-        ${cmsBulkState.lastRollback.length ? `<button type="button" class="dv-btn" onclick="downloadCmsRollbackSnapshot()">Download Rollback (.json)</button>` : ''}
-        ${cmsBulkState.queue.length ? `<button type="button" class="dv-btn" onclick="exportCmsBatchJson()">Export Dry-Run JSON</button><button type="button" class="dv-btn danger" onclick="clearCmsQueue()">Clear Queue</button>` : ''}
-        <button type="button" class="dv-btn primary" onclick="openCmsDiffReviewGate()" ${cmsBulkState.queue.length ? '' : 'disabled'}>Review &amp; Push Drafts</button>
+      <div class="cms-simple-bar">
+        <div class="seg-bar">
+          <button type="button" class="seg-btn ${cmsBulkState.mode === 'seo' ? 'active' : ''}" onclick="setCmsMode('seo')">SEO</button>
+          <button type="button" class="seg-btn ${cmsBulkState.mode === 'replace' ? 'active' : ''}" onclick="setCmsMode('replace')">Find &amp; Replace</button>
+          <button type="button" class="seg-btn ${cmsBulkState.mode === 'clone' ? 'active' : ''}" onclick="setCmsMode('clone')">Clone</button>
+          <button type="button" class="seg-btn ${cmsBulkState.mode === 'create' ? 'active' : ''}" onclick="setCmsMode('create')">Create</button>
+          <button type="button" class="seg-btn ${cmsBulkState.mode === 'modules' ? 'active' : ''}" onclick="setCmsMode('modules')">Modules</button>
+        </div>
+        <button type="button" class="dv-btn" onclick="cmsBulkState.presetsOpen=!cmsBulkState.presetsOpen;renderCmsBulkView()">Presets (${presetCount})</button>
+      </div>
+    </div>
+    <div class="cms-preset-drawer" ${presetsOpen ? '' : 'hidden'}>
+      ${renderCmsPresetBar(slug)}
+    </div>
+    <div class="mt-2">
+      ${renderCmsModeBody(visiblePages)}
+    </div>
+    ${cmsBulkState.pagingAfter ? `<div class="d-flex justify-content-center mt-3"><button type="button" class="dv-btn" onclick="loadCmsLivePages(true)">Load More Pages</button></div>` : ''}
+  </div>
+
+  <div class="cms-step-card">
+    <div class="cms-step-head">
+      <div class="cms-step-head-left">
+        <span class="cms-step-num">3</span>
+        <h3>Review &amp; Run (${cmsBulkState.queue.length})</h3>
+      </div>
+      <div class="cms-simple-bar">
+        ${cmsBulkState.lastRollback.length ? `<button type="button" class="dv-btn" onclick="downloadCmsRollbackSnapshot()">Rollback (.json)</button>` : ''}
+        ${cmsBulkState.queue.length ? `<button type="button" class="dv-btn" onclick="exportCmsBatchJson()">Export JSON</button><button type="button" class="dv-btn danger" onclick="clearCmsQueue()">Clear</button>` : ''}
+        <button type="button" class="dv-btn primary" onclick="openCmsDiffReviewGate()" ${cmsBulkState.queue.length ? '' : 'disabled'}>Review Changes (Draft Only)</button>
       </div>
     </div>
     ${cmsBulkState.queue.length
-      ? `<div class="cms-diff-list">${cmsBulkState.queue.map((item) => `
-          <div class="cms-diff-card">
-            <div class="cms-diff-card-head">
+      ? (() => {
+        const shownQueue = cmsBulkState.queue.slice(0, getListLimit('cms:queue', PAGE_LIMIT_DEFAULT));
+        return `<div class="cms-diff-list">${shownQueue.map((item, idx) => {
+          const accKey = `acc:cmsQ:${item.id}`;
+          return `<details class="cms-diff-card hub-accordion-panel" ${hubAccordionIsOpen(accKey, idx === 0) ? 'open' : ''} ontoggle="syncHubAccordion(this,'${esc(accKey)}')">
+            <summary class="cms-diff-card-head hub-accordion-sum">
               <div><b>${esc(item.label)}</b> <span class="ov-meta-text">· ${esc(item.action.replace('_', ' '))} · ${esc(item.type)}</span></div>
-              <button type="button" class="dv-btn danger" onclick="removeCmsQueueItem('${esc(item.id)}')">Remove</button>
-            </div>
-            ${item.warning ? `<div class="cms-diff-warn">${esc(item.warning)}</div>` : ''}
+              <div style="display:flex;gap:6px;align-items:center" onclick="event.stopPropagation()">
+                <button type="button" class="dv-btn danger" onclick="event.preventDefault();event.stopPropagation();removeCmsQueueItem('${esc(item.id)}')">Remove</button>
+                <span class="acc-chev-group"><span class="acc-exp-badge" aria-hidden="true"></span><span class="hub-acc-chev" aria-hidden="true">▾</span></span>
+              </div>
+            </summary>
+            ${item.warning ? `<div class="bs-alert-warning" style="padding:6px 10px;border-radius:6px;font-size:12px;margin-bottom:6px">${esc(item.warning)}</div>` : ''}
             <div class="cms-diff-rows">${(item.changes || []).map((ch) => `
               <div class="cms-diff-row">
                 <div class="cms-diff-field mono">${esc(ch.fieldPath)}</div>
@@ -18464,25 +19827,32 @@ function renderCmsBulkView() {
                 <div class="cms-diff-arrow">→</div>
                 <div class="cms-diff-after">${esc(String(ch.after || '(empty)').slice(0, 140))}</div>
               </div>`).join('')}</div>
-          </div>`).join('')}</div>`
-      : `<div class="git-empty-state">No staged changes queued yet. Edit fields in any mode above and click <b>Queue</b> to stage them for diff review.</div>`}
+          </details>`;
+        }).join('')}</div>${renderLoadMoreBar('cms:queue', shownQueue.length, cmsBulkState.queue.length, 'renderCmsBulkView', { compact: true })}`;
+      })()
+      : `<div class="cms-review-bar"><div class="cms-review-summary">Nothing queued yet. Edit fields in Step 2 and click <strong>Queue</strong> — nothing touches HubSpot live until you approve the diff.</div></div>`}
   </div>
 
-  ${cmsBulkState.lastResults ? `<div class="panel-box">
-    <div class="ov-section-head">
-      <h3>Last Batch Results (${esc(cmsBulkState.lastResults.mode === 'live' ? 'HubSpot Draft API' : 'Offline Dry-Run')})</h3>
-      <span class="ov-meta-text">${cmsBulkState.lastResults.succeeded} succeeded · ${cmsBulkState.lastResults.failed} failed</span>
-    </div>
-    <div class="cms-diff-list">
-      ${cmsBulkState.lastResults.results.map((r) => `<div class="cms-diff-card">
-        <div class="cms-diff-card-head">
-          <b>${esc(r.label)}</b>
-          <span style="color:${r.ok ? 'var(--ok)' : 'var(--danger)'};font-weight:700">${r.ok ? esc(r.state || 'OK') : 'FAILED'}</span>
-        </div>
-        <div class="ov-meta-text">${esc(r.ok ? (r.message || 'Done') : (r.error || 'Error'))}</div>
-      </div>`).join('')}
-    </div>
-  </div>` : ''}`;
+  ${cmsBulkState.lastResults ? (() => {
+    const allRes = cmsBulkState.lastResults.results || [];
+    const shownRes = allRes.slice(0, getListLimit('cms:results', PAGE_LIMIT_DEFAULT));
+    return `<div class="cms-step-card">
+      <div class="cms-step-head">
+        <h3>Last Run (${esc(cmsBulkState.lastResults.mode === 'live' ? 'HubSpot Draft API' : 'Offline Dry-Run')})</h3>
+        <span class="ov-meta-text">${cmsBulkState.lastResults.succeeded} succeeded · ${cmsBulkState.lastResults.failed} failed</span>
+      </div>
+      <div class="cms-diff-list">
+        ${shownRes.map((r) => `<div class="cms-diff-card">
+          <div class="cms-diff-card-head">
+            <b>${esc(r.label)}</b>
+            <span style="color:${r.ok ? 'var(--ok)' : 'var(--danger)'};font-weight:700">${r.ok ? esc(r.state || 'OK') : 'FAILED'}</span>
+          </div>
+          <div class="ov-meta-text">${esc(r.ok ? (r.message || 'Done') : (r.error || 'Error'))}</div>
+        </div>`).join('')}
+      </div>
+      ${renderLoadMoreBar('cms:results', shownRes.length, allRes.length, 'renderCmsBulkView', { compact: true })}
+    </div>`;
+  })() : ''}`;
 }
 
 // ================================================================
@@ -19104,6 +20474,8 @@ function renderClientCockpit() {
       </select>
       <button type="button" class="dv-btn" onclick="copyIsolatedClientBrief('${esc(slug)}')" title="Copy a strictly read-only brief containing only this client's status">Copy Brief</button>
       <button type="button" class="dv-btn" onclick="openClientDevModal('${esc(slug)}')">Local Dev</button>
+      <button type="button" class="dv-btn" onclick="renameClient('${esc(slug)}')" title="Rename client ${esc(slug)}">Rename</button>
+      <button type="button" class="dv-btn danger" onclick="deleteClient('${esc(slug)}')" title="Archive or trash client ${esc(slug)}">Delete</button>
       <button type="button" class="dv-btn primary" onclick="openAddTask('${esc(slug)}')">+ New Task</button>
     </div>
   </div>
@@ -19555,13 +20927,187 @@ async function restoreDocRevision(docId, revId) {
   }
 }
 
+// ================================================================
+// FIRST-START DEMO & QUICK TOUR (New Users & Fresh Local Installs)
+// ================================================================
+
+const FIRST_RUN_KEY = 'hubFirstRunDoneV1';
+const firstStartState = {
+  step: 0,
+  choice: 'demo', // 'demo' | 'blank'
+};
+
+function hasAnyWorkspaceData() {
+  if (!STORE) return false;
+  return Boolean((STORE.tasks || []).length || (STORE.clients || []).length);
+}
+
+function maybeShowFirstStartDemo() {
+  if (typeof isAppLocked !== 'undefined' && isAppLocked) return;
+  try {
+    if (localStorage.getItem(FIRST_RUN_KEY) === '1') return;
+  } catch { return; }
+  if (hasAnyWorkspaceData()) {
+    try { localStorage.setItem(FIRST_RUN_KEY, '1'); } catch {}
+    return;
+  }
+  openFirstStartDemo(false);
+}
+
+function openFirstStartDemo(isReplay = false) {
+  firstStartState.step = 0;
+  firstStartState.choice = hasDemoData() ? 'demo' : 'demo';
+  const existing = document.getElementById('firstStartOverlay');
+  if (existing) existing.remove();
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay open';
+  overlay.id = 'firstStartOverlay';
+  overlay.dataset.replay = isReplay ? '1' : '0';
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closeFirstStartDemo(true);
+  };
+  overlay.innerHTML = `<div class="modal ob-modal" role="dialog" aria-modal="true" aria-labelledby="obTitle">
+    <div class="modal-head">
+      <div>
+        <div class="modal-id">WELCOME</div>
+        <div class="modal-title" id="obTitle">First-Start Demo &amp; Quick Tour</div>
+      </div>
+      <button type="button" class="close-btn" onclick="closeFirstStartDemo(true)" aria-label="Close tour">×</button>
+    </div>
+    <div id="obBody"></div>
+  </div>`;
+  document.body.appendChild(overlay);
+  renderFirstStartStep();
+}
+
+function closeFirstStartDemo(markDone = true) {
+  const el = document.getElementById('firstStartOverlay');
+  if (el) el.remove();
+  if (markDone) {
+    try { localStorage.setItem(FIRST_RUN_KEY, '1'); } catch {}
+  }
+}
+
+function firstStartPick(choice) {
+  firstStartState.choice = choice === 'blank' ? 'blank' : 'demo';
+  renderFirstStartStep();
+}
+
+function firstStartGoStep(step) {
+  firstStartState.step = Math.max(0, Math.min(2, Number(step) || 0));
+  renderFirstStartStep();
+}
+
+function firstStartApplyAndFinish(targetView) {
+  if (firstStartState.choice === 'demo' && typeof hasDemoData === 'function' && !hasDemoData()) {
+    toggleDemoData();
+  }
+  closeFirstStartDemo(true);
+  if (targetView) {
+    if (targetView === 'assistant') {
+      if (typeof openAiDrawer === 'function') openAiDrawer();
+    } else if (typeof setView === 'function') {
+      setView(targetView);
+    }
+  }
+}
+
+function renderFirstStartStep() {
+  const body = document.getElementById('obBody');
+  if (!body) return;
+  const s = firstStartState.step;
+  const dots = [0, 1, 2].map((i) => `<div class="ob-dot ${i <= s ? 'active' : ''}"></div>`).join('');
+
+  if (s === 0) {
+    body.innerHTML = `<div class="ob-stepper">${dots}</div>
+      <div class="ob-hero">
+        <h3>Start exploring in 30 seconds</h3>
+        <p>Load sample clients, tasks, emails, and docs to see everything working right away — or start with a clean workspace.</p>
+      </div>
+      <div class="ob-choice-grid">
+        <button type="button" class="ob-choice-card ${firstStartState.choice === 'demo' ? 'is-picked' : ''}" onclick="firstStartPick('demo')">
+          <strong>Load Demo Workspace</strong>
+          <span>Adds 3 sample HubSpot clients, 6 tasks (with urgent &amp; blocked alerts), docs, assets, and emails. Remove anytime with 1 click.</span>
+        </button>
+        <button type="button" class="ob-choice-card ${firstStartState.choice === 'blank' ? 'is-picked' : ''}" onclick="firstStartPick('blank')">
+          <strong>Start Blank</strong>
+          <span>Keep the workspace empty and add your own clients, tasks, and integrations when ready.</span>
+        </button>
+      </div>
+      <div class="ob-tip">Tip: On a fresh local install, everything runs safely in local storage and hardened SQLite — no API keys needed to explore.</div>
+      <div class="ob-foot">
+        <button type="button" class="btn-cancel" onclick="closeFirstStartDemo(true)">Skip</button>
+        <button type="button" class="btn-save" onclick="firstStartGoStep(1)">Next →</button>
+      </div>`;
+    return;
+  }
+
+  if (s === 1) {
+    body.innerHTML = `<div class="ob-stepper">${dots}</div>
+      <div class="ob-hero">
+        <h3>4 places you’ll use every day</h3>
+        <p>Everything lives inside one calm command center — hover any card or button to see its green highlight.</p>
+      </div>
+      <div class="ob-map-grid">
+        <div class="ob-map-card">
+          <strong>Client Cockpit</strong>
+          <span>See one client’s tasks, emails, docs, and HubSpot work side by side.</span>
+        </div>
+        <div class="ob-map-card">
+          <strong>Task Board</strong>
+          <span>Urgent and blocked tasks highlight with Bootstrap alert cards so you never miss them.</span>
+        </div>
+        <div class="ob-map-card">
+          <strong>CMS Bulk Editor</strong>
+          <span>Now 3 simple steps: Pick Pages → Choose Action → Review &amp; Approve (draft-only).</span>
+        </div>
+        <div class="ob-map-card">
+          <strong>Text Your Assistant (Alt+A)</strong>
+          <span>Click <b>Assistant</b> in the bottom-right corner or top bar, type in plain English, then approve its plan.</span>
+        </div>
+      </div>
+      <div class="ob-foot">
+        <button type="button" class="btn-cancel" onclick="firstStartGoStep(0)">← Back</button>
+        <button type="button" class="btn-save" onclick="firstStartGoStep(2)">Next →</button>
+      </div>`;
+    return;
+  }
+
+  body.innerHTML = `<div class="ob-stepper">${dots}</div>
+    <div class="ob-hero">
+      <h3>Ready to jump in</h3>
+      <p>${firstStartState.choice === 'demo' ? 'We’ll load the sample workspace now (you can click Remove Demo Data anytime).' : 'Your blank workspace is ready.'} Pick where to open first:</p>
+    </div>
+    <div class="ob-map-grid">
+      <button type="button" class="ob-choice-card" onclick="firstStartApplyAndFinish('cockpit')">
+        <strong>Open Client Cockpit</strong>
+        <span>Unified client hub view</span>
+      </button>
+      <button type="button" class="ob-choice-card" onclick="firstStartApplyAndFinish('board')">
+        <strong>Open Task Board</strong>
+        <span>Columns, alerts &amp; subtasks</span>
+      </button>
+      <button type="button" class="ob-choice-card" onclick="firstStartApplyAndFinish('cmsbulk')">
+        <strong>Open CMS Bulk Editor</strong>
+        <span>Simple 3-step draft editor</span>
+      </button>
+      <button type="button" class="ob-choice-card" onclick="firstStartApplyAndFinish('assistant')">
+        <strong>Open AI Assistant</strong>
+        <span>Text commands (Alt+A)</span>
+      </button>
+    </div>
+    <div class="ob-tip">You can replay this tour anytime by clicking <b>Quick Tour</b> in the top bar.</div>
+    <div class="ob-foot">
+      <button type="button" class="btn-cancel" onclick="firstStartGoStep(1)">← Back</button>
+      <button type="button" class="btn-save" onclick="firstStartApplyAndFinish('overview')">Open Overview</button>
+    </div>`;
+}
+
 // Ensure theme preset, Lite Mode, filters drawer, quick commands bar, sidebar groups, and module state sync immediately on load
 try {
   loadSideGroupState();
   applySideGroupState();
-  const initSt = loadStyle();
-  applyThemeAttributes(initSt.theme, initSt.mode);
-  syncThemeControlsUI(initSt.theme, initSt.mode);
+  applyStyle(loadStyle(), false);
   applyLiteModeUI();
   applyToolbarFiltersUI();
   applyQuickCmdBarUI();
